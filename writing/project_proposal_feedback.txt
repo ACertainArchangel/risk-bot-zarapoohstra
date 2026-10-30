@@ -1,0 +1,24 @@
+This is sequential decision-making, a reinforcement learning problem in a stochastic, multiplayer, partially adversarial environment. Certain aspects such as TD(λ) and fitted value iteration go beyond course material. Its learning components are supervised and the course-relevant core is logistic regression, the conditional-logit fit, and ensemble regression. Therefore, this proposal is acceptable.
+
+The proposal never quantifies data volume. It should state targets for games and transitions per training iteration, and estimate engine throughput (games per minute). Three quality issues need attention:
+◦    Transitions within a game are strongly correlated, not i.i.d.
+◦    The quality of the imitation data is capped by the greedy heuristic, which is not specified.
+◦    Self-play data is non-stationary. The opponent pool helps, but the pool's composition should be described.
+
+What is missing:
+1    Feature scaling or standardization for the logistic model.
+2    Precise definitions of the turn-order and phase features.
+3     The proposal does not say how many players per game, how seats are rotated, or whether LLMs face the bot one-on-one or in mixed lineups.
+3    The two players playing against their own bot is too small and too biased a sample to support a statistical claim. Results against humans should be reported as anecdotal, not as part of the headline result.
+
+Overall, the project is creative, technically thoughtful, and well grounded in the literature. 
+
+The required revisions are:
+1    Specify the game configuration and include a power analysis for the LLM comparison.
+2    LLM games are slow, so the team should time a pilot game early (weeks 1–3) and budget accordingly.
+3    Fix the fitted-value-iteration target definition for opponent turns, and the discounting scheme.
+4    Describe the greedy heuristic and how the imitation fit's scale is handled.
+5    Use only legitimate, reproducible LLM access for reported results: The "Claude Code as a hacky API alternative" approach may violate the provider's terms of service and may hurts reproducibility. The team should use official APIs or local models for all reported results.
+
+Overall Recommendation:
+Proposal Approved subject to above revisions incorporate in the project and final report.
