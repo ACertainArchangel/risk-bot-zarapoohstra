@@ -1,0 +1,1 @@
+riskgamelib is a stripped down python module that runs on the logic of AndreasThinks/ai-at-risk. It is intended to provide a high-level way to manage risk games programatically, and to make optional many expensive features like fastapi, LLM API management, and rendering to a map.
