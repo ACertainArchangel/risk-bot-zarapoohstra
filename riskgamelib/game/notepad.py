@@ -1,3 +1,6 @@
+# Essentially a private messaging system for players to communicate and take notes during the game.
+# Will be possibly used by our Whinnie the Pooh x Sun-Tzu trigram to confuse the hell out of the LLMs.
+
 from typing import Dict, List, Optional
 from datetime import datetime
 from dataclasses import dataclass, field

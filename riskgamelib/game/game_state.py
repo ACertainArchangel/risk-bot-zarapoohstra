@@ -2,7 +2,7 @@ import json
 import random
 import uuid
 from enum import Enum
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple
 from datetime import datetime
 
 from .player import Player
@@ -17,11 +17,6 @@ class GamePhase(Enum):
     ATTACK = "attack"
     FORTIFY = "fortify"
     GAME_OVER = "game_over"
-    
-    # Tournament phases
-    TOURNAMENT_SUBMIT = "tournament_submit"
-    TOURNAMENT_VOTING = "tournament_voting"
-    TOURNAMENT_END_SCREEN = "tournament_end_screen"
 
 class GameState:
     """Main game state manager for Risk."""
@@ -382,37 +377,7 @@ class GameState:
             return False, "Not your turn"
         
         if self.game_phase == GamePhase.REINFORCEMENT and current_player.army_count > 0:
-            # Track this failure for loop detection
-            try:
-                # Import here to avoid circular imports
-                from src.persistence.action_tracker import action_tracker
-                consecutive_failures, intervention_needed = action_tracker.track_action_failure(
-                    self.game_id,
-                    player_id,
-                    current_player.name,
-                    "end_turn",
-                    "Must place all reinforcement armies before ending turn"
-                )
-                
-                # If intervention is needed, auto-place remaining armies
-                if intervention_needed:
-                    self.log_event(f"🚨 INTERVENTION: Auto-placing {current_player.army_count} armies for stuck player {current_player.name}")
-                    self._auto_place_remaining_armies(current_player)
-                    action_tracker.mark_intervention_triggered(self.game_id, player_id, "end_turn")
-                    self.log_event(f"✅ RECOVERY: Auto-placed armies, {current_player.name} can now end turn")
-                    # Continue with normal end turn logic below
-                else:
-                    return False, "Must place all reinforcement armies before ending turn"
-            except Exception as e:
-                self.log_event(f"Error in loop detection: {e}")
-                return False, "Must place all reinforcement armies before ending turn"
-        
-        # Clear any failure tracking for successful end_turn
-        try:
-            from src.persistence.action_tracker import action_tracker
-            action_tracker.clear_failure_tracking(self.game_id, player_id, "end_turn")
-        except Exception:
-            pass  # Don't fail the turn end if tracking fails
+            return False, "Must place all reinforcement armies before ending turn"
         
         # Advance to next player
         self.advance_turn()
@@ -473,12 +438,12 @@ class GameState:
             return False, f"Cannot {action_type} during reinforcement phase"
             
         elif self.game_phase == GamePhase.ATTACK:
-            if action_type in ["attack_territory", "trade_cards", "place_armies"]:
+            if action_type == "attack_territory":
                 return True, f"Can {action_type} during attack phase"
             return False, f"Cannot {action_type} during attack phase"
-            
+
         elif self.game_phase == GamePhase.FORTIFY:
-            if action_type in ["fortify_position", "trade_cards", "place_armies"]:
+            if action_type == "fortify_position":
                 return True, f"Can {action_type} during fortify phase"
             return False, f"Cannot {action_type} during fortify phase"
             
@@ -506,11 +471,7 @@ class GameState:
             
         elif self.game_phase == GamePhase.ATTACK:
             actions = ["end_turn"]  # Can always end turn
-            if current_player.army_count > 0:
-                actions.append("place_armies")
-            if len(current_player.cards) >= 3:
-                actions.append("trade_cards")
-            
+
             # Check if any attacks are possible
             if self._can_attack_somewhere(player_id):
                 actions.append("attack_territory")
@@ -519,11 +480,7 @@ class GameState:
             
         elif self.game_phase == GamePhase.FORTIFY:
             actions = ["end_turn"]  # Can always end turn
-            if current_player.army_count > 0:
-                actions.append("place_armies")
-            if len(current_player.cards) >= 3:
-                actions.append("trade_cards")
-            
+
             # Check if any fortifications are possible
             if self._can_fortify_somewhere(player_id):
                 actions.append("fortify_position")
@@ -593,7 +550,10 @@ class GameState:
         player = self.players.get(player_id)
         if not player:
             return False, "Invalid player"
-        
+
+        if self.game_phase != GamePhase.REINFORCEMENT:
+            return False, "Cards can only be traded during the reinforcement phase"
+
         if len(card_indices) != 3:
             return False, "Must trade exactly 3 cards"
         
@@ -615,145 +575,11 @@ class GameState:
         
         return success, message
     
-    def _auto_place_remaining_armies(self, player: Player) -> None:
-        """
-        Auto-place remaining armies for a stuck player.
-        Distributes armies strategically across player's territories.
-        """
-        if player.army_count <= 0:
-            return
-        
-        armies_to_place = player.army_count
-        player_territories = list(player.territories)
-        
-        if not player_territories:
-            self.log_event(f"ERROR: Player {player.name} has no territories for auto-placement")
-            player.army_count = 0  # Clear to prevent infinite loop
-            return
-        
-        # Strategy: Place armies on border territories first (territories adjacent to enemies)
-        border_territories = []
-        interior_territories = []
-        
-        for territory_name in player_territories:
-            territory = self.territory_manager.get_territory(territory_name)
-            if not territory:
-                continue
-                
-            is_border = False
-            for adj_name in territory.adjacent_territories:
-                adj_territory = self.territory_manager.get_territory(adj_name)
-                if adj_territory and not adj_territory.is_owned_by(player.player_id):
-                    is_border = True
-                    break
-            
-            if is_border:
-                border_territories.append((territory_name, territory))
-            else:
-                interior_territories.append((territory_name, territory))
-        
-        # Prioritize border territories, then interior
-        priority_territories = border_territories + interior_territories
-        
-        # Distribute armies evenly, with preference for weaker territories
-        armies_placed = 0
-        while armies_placed < armies_to_place and priority_territories:
-            for territory_name, territory in priority_territories:
-                if armies_placed >= armies_to_place:
-                    break
-                
-                # Place 1 army at a time to distribute evenly
-                territory.add_armies(1)
-                armies_placed += 1
-                
-                if armies_placed == 1:  # Log first placement
-                    self.log_event(f"🤖 AUTO-PLACEMENT: Placing armies on {player.name}'s territories")
-        
-        # Update player's army count
-        player.army_count = 0
-        
-        self.log_event(f"🤖 AUTO-PLACEMENT: Placed {armies_placed} armies across {len(priority_territories)} territories")
-        
-        # Log final distribution for transparency
-        territory_summary = []
-        for territory_name, territory in priority_territories[:5]:  # Show first 5
-            territory_summary.append(f"{territory_name}({territory.army_count})")
-        
-        if len(priority_territories) > 5:
-            territory_summary.append(f"...and {len(priority_territories) - 5} more")
-        
-        self.log_event(f"🤖 DISTRIBUTION: {', '.join(territory_summary)}")
-    
-    def detect_stuck_player(self, player_id: str) -> bool:
-        """
-        Detect if a player appears to be stuck in a loop.
-        Returns True if intervention is recommended.
-        """
-        try:
-            from src.persistence.action_tracker import action_tracker
-            failure_patterns = action_tracker.get_player_failure_patterns(self.game_id, player_id)
-            
-            # Check for any action with 5+ consecutive failures
-            for pattern in failure_patterns:
-                if pattern['consecutive_failures'] >= 5 and not pattern['intervention_triggered']:
-                    return True
-            
-            return False
-            
-        except Exception as e:
-            self.log_event(f"Error detecting stuck player: {e}")
-            return False
-    
-    def get_stuck_players_summary(self) -> List[Dict[str, Any]]:
-        """Get a summary of all stuck players in the game."""
-        try:
-            from src.persistence.action_tracker import action_tracker
-            return action_tracker.get_stuck_players(self.game_id)
-        except Exception as e:
-            self.log_event(f"Error getting stuck players: {e}")
-            return []
-    
     def _end_game(self, winner: Player) -> None:
         """End the game with a winner."""
         self.game_phase = GamePhase.GAME_OVER
         self.log_event(f"🎉 {winner.name} has conquered the world and won the game!")
-        
-        # Notify tournament manager if this is a tournament game
-        self._notify_tournament_game_end(winner)
-    
-    def _notify_tournament_game_end(self, winner: Player) -> None:
-        """Notify tournament manager when game ends naturally."""
-        try:
-            # Import here to avoid circular imports
-            from utils.game_manager import game_manager
-            
-            # Check if this is a tournament game
-            if hasattr(game_manager, 'tournament_manager') and game_manager.tournament_manager:
-                tournament_manager = game_manager.tournament_manager
-                
-                # Create comprehensive winner information
-                winner_info = {
-                    'winner_player_id': winner.player_id,
-                    'winner_player_name': winner.name,
-                    'completion_reason': 'victory',
-                    'winner_determination_method': 'complete_conquest',
-                    'winner_criteria': 'Conquered all territories',
-                    'total_turns': self.turn_number,
-                    'total_duration_seconds': (datetime.now() - self.created_at).total_seconds(),
-                    'total_actions': len(self.game_log),
-                    'battles_fought': len([log for log in self.game_log if 'attacks' in log.lower()]),
-                    'final_scores': self._calculate_final_scores(),
-                    'game_phase_at_end': self.game_phase.value
-                }
-                
-                # Notify tournament manager
-                tournament_manager.capture_natural_game_end(self.game_id, winner_info)
-                
-                self.log_event(f"Tournament notified of natural game end: {winner.name} wins")
-                
-        except Exception as e:
-            self.log_event(f"Error notifying tournament of game end: {e}")
-    
+
     def _calculate_final_scores(self) -> List[Dict]:
         """Calculate final scores for all players."""
         scores = []

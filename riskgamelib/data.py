@@ -195,3 +195,5 @@ continents={
       "bonus": 2
     }
 }
+
+TERRITORY_DATA = {"territories": territories, "continents": continents}
