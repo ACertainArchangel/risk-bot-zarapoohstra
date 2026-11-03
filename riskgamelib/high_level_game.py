@@ -29,19 +29,23 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
         else:
             return self.game.game_phase
 
-    def place_armies(self, territory: str, count: int):
+    # dry_run doesn't affect the game state but it still returns what the game state would be if the action were taken.
+    # In the case of stochaistic actions such as combat, it will return the expected value of the game state after the action is taken.
+    # return_features when false will return the raw game state instead of the features.
+
+    def place_armies(self, territory: str, count: int, dry_run: bool = False, return_features: bool = True): 
         pass
 
-    def attack(self, from_territory: str, to_territory: str, attacking_armies: int):
+    def attack(self, from_territory: str, to_territory: str, attacking_armies: int, dry_run: bool = False, return_features: bool = True):
         pass
 
-    def fortify(self, from_territory: str, to_territory: str, moving_armies: int):
+    def fortify(self, from_territory: str, to_territory: str, moving_armies: int, dry_run: bool = False, return_features: bool = True):
         pass
 
     def read_cards(self) -> List[str]:
         pass
 
-    def trade_cards(self, card_indices: None | List[int]):
+    def trade_cards(self, card_indices: None | List[int], dry_run: bool = False, return_features: bool = True):
         if card_indices is None:
             pass # TODO: Make it trade as many sets as possible.
         else:
@@ -75,10 +79,10 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
         pass
 
     def about_player(self, player_id: int) -> Dict:
-        pass
+        return self.game.game.players[player_id].to_dict() if 0 <= player_id < len(self.game.game.players) else None
 
     def get_territory_info(self, territory_name: str) -> Dict:
-        pass
+        return self.game.game.territories[territory_name].to_dict() if territory_name in self.game.game.territories else None
 
     # These will likely be used by nobody but it's here for completeness
 
