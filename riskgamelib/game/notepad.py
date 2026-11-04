@@ -47,9 +47,9 @@ class NotepadManager:
     
     def _notes(self, player_id: str) -> str:
         """Get a player's private notes."""
-        return self.private_notes.get(player_id, "")
+        return self.private_notes.get(player_id, [])
     
-    def update_private_notes(self, player_id: str, notes: str) -> None:
+    def update_private_notes(self, player_id: str, notes: list) -> None:
         """Update a player's private notes."""
         self.private_notes[player_id] = notes
     
@@ -103,7 +103,7 @@ class NotepadManager:
     
     def get_unread_count(self, player_id: str) -> int:
         """Get the number of unread messages for a player."""
-        return len(self.get_unread_messages(player_id))
+        return len(self.get_unread_messages(player_id, mark_as_read=False))
     
     def mark_messages_read(self, player_id: str) -> None:
         """Mark all messages as read for a player."""

@@ -4,6 +4,8 @@ I noticed cards are only one of the four types (infantry, cavilry, artillary, wi
 
 Another todo task would be making card trading in/placement work on any phase because I think it glitches out right now (test and fix).
 
+Another fix: logs should be noped out when we deepcopy a game for dry runs so it doesn't take ages.
+
 Will put more stuff here later.
 
 Temp dev note: This is a reminder to make all AI assisted commits end in [AI assisted commit] so in the final paper we can specifically list what we used any LLM's for. Should be zero for anything ML-related.
