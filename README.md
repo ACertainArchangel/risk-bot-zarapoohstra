@@ -1,5 +1,7 @@
 Final project for EECE 5644. 
 
+I noticed cards are only one of the four types (infantry, cavilry, artillary, wild) and don't have territories on them or grant special +2 bonuses. I chose not to patch this in the core game but could later on. To any contributor reading this; it would be much appreciated if you could enable this behavior, gating it behind a default-off flag for now.
+
 Will put more stuff here later.
 
 Temp dev note: This is a reminder to make all AI assisted commits end in [AI assisted commit] so in the final paper we can specifically list what we used any LLM's for. Should be zero for anything ML-related.
