@@ -15,7 +15,7 @@ def best_trade_plan(cards, card_manager) -> list[tuple[str, str, str]]:
     """Most sets tradeable from `cards`; among those, fewest wilds spent."""
     triples = [t for t in combinations_with_replacement(_CARD_TYPES, 3) if card_manager.is_valid_set(list(t))]
 
-    @lru_cache(maxsize=None)
+    @lru_cache(maxsize=None) # dp so no duplicate solve
     def solve(counts):
         best = (0, 0, ())  # (sets, -wilds used, plan)
         for t in triples:
