@@ -16,7 +16,7 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
         self.game = game
         self.player_id = player_id
         
-        self.name = f"Player {player_index + 1}"
+        self.name = game.players[player_id].name
 
     @property
     def color(self) -> str:
@@ -180,7 +180,7 @@ class HighLevelGame:
         self.game = new_game(num_players=num_players)
         self.players = []
         for i in range(num_players):
-            success, playerid, message = self.game.add_player(f"Player {i + 1}")
+            success, playerid, message = self.game.add_player(name_from_playernum(i))
             self.players.append(PlayerHighLevel(self, playerid, i))
 
     def get_territory_info(self, territory_name: str) -> Dict:
@@ -216,3 +216,8 @@ def optimise_indices_for_card_trade(cards):
             result.append(tuple(trade))
 
     return result
+
+def name_from_playernum(i):
+    # Can be changed to something like
+    # return ["Machiavelli", "Winnie the Pooh", "Sun Tzu", "Caesar", "Cherry Garcia", "John Cena"][i]
+    return f"Player {i + 1}" 
