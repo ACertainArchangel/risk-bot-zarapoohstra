@@ -19,6 +19,29 @@ class GamePhase(Enum):
     FORTIFY = "fortify"
     GAME_OVER = "game_over"
 
+class Luts:
+    @property
+    def attacker_loss_avg_lut(self):
+        return [
+            [7/12,    91/216,   49/144],
+            [161/216, 791/648,  2387/2592]
+         ]
+
+    @property
+    def defender_loss_avg_lut(self):
+        return [
+            [5/12,    125/216,  95/144],
+            [55/216,  505/648,  2797/2592]
+        ]
+
+    @property
+    def probability_of_defender_tpk_lut(self):
+        # P(defender loses all its armies this roll) when it has exactly defender_dice armies
+        return [
+            [5/12,    125/216,  95/144],
+            [0.0,     295/1296, 1445/3888]
+        ]
+
 class GameState:
     """Main game state manager for Risk."""
     
@@ -251,8 +274,13 @@ class GameState:
         return True, "Attack phase started"
     
     def attack_territory(self, player_id: str, from_territory: str, to_territory: str,
-                         num_dice: Optional[int] = None) -> Tuple[bool, str, Optional[CombatResult]]:
-        """Execute one roll of an attack. num_dice defaults to the maximum allowed."""
+                         num_dice: Optional[int] = None, stochaistic = True) -> Tuple[bool, str, Optional[CombatResult]]:
+        """
+        Execute one roll of an attack. num_dice defaults to the maximum allowed.
+        Setting stochaistic to False will make army counts floats based on expected values 
+        of the dice rolls, which will totally break this instance of GameState forever
+        so this option should only be used on disposable deep copies.
+        """
         if self.game_phase != GamePhase.ATTACK:
             return False, "Not in attack phase", None
         
@@ -284,14 +312,30 @@ class GameState:
             return False, f"Can roll 1 to {max_dice} dice from {from_territory}", None
 
         # Conduct battle
-        result = CombatEngine.conduct_battle(from_terr.army_count, to_terr.army_count, num_dice)
-        
+        if stochaistic:
+            result = CombatEngine.conduct_battle(from_terr.army_count, to_terr.army_count, num_dice)
+        else:
+            deterministic_luts = Luts()
+
+            att_dice = num_dice or max_dice
+            def_dice = CombatEngine.get_defender_dice_count(to_terr.army_count)
+            d, a = def_dice - 1, att_dice - 1
+
+            result = CombatResult(
+                attacker_losses=deterministic_luts.attacker_loss_avg_lut[d][a],
+                defender_losses=deterministic_luts.defender_loss_avg_lut[d][a],
+                attacker_dice=["corridor peristalsis"] * att_dice,
+                defender_dice=["corridor peristalsis"] * def_dice,
+                # A probability, not a bool; only a defender with exactly def_dice armies can be wiped out
+                territory_conquered=deterministic_luts.probability_of_defender_tpk_lut[d][a] if to_terr.army_count == def_dice else 0.0,
+            )
+
         # Apply losses
         from_terr.remove_armies(result.attacker_losses)
         to_terr.remove_armies(result.defender_losses)
-        
-        # Check if territory was conquered
-        if result.territory_conquered:
+
+        # Check if territory was conquered (expected-value rolls only report the probability)
+        if stochaistic and result.territory_conquered:
             # Transfer ownership
             defender = None
             if to_terr.owner:
