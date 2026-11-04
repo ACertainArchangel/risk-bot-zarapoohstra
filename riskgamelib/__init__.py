@@ -16,7 +16,7 @@ logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 def new_game(num_players: int, game_id: str | None = None) -> GameState:
     """Create a GameState on the standard 42-territory board."""
-    return GameState(game_id or uuid.uuid4().hex[:8], num_players, TERRITORY_DATA)
+    return GameState(game_id or uuid.uuid4().hex[:8], num_players, TERRITORY_DATA) # We might make this work for other maps in the future, but for now we just use the standard 42-territory board.
 
 
 __all__ = [

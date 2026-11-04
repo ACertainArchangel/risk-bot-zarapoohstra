@@ -21,7 +21,7 @@ class GamePhase(Enum):
 class GameState:
     """Main game state manager for Risk."""
     
-    def __init__(self, game_id: str, num_players: int, territory_data: dict):
+    def __init__(self, game_id: str, num_players: int, territory_data: dict): # Allows for other board topologies.
         self.game_id = game_id
         self.num_players = num_players
         self.players: Dict[str, Player] = {}
