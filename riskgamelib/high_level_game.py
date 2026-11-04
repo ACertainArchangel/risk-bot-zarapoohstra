@@ -9,7 +9,42 @@ from collections import Counter
 
 from .game.cards import CardType
 
+from collections.abc import Callable
+
 from .game.game_state import GamePhase
+
+def optimise_indices_for_card_trade(cards):
+    indices = {
+        item: [i for i, card in enumerate(cards) if card == item]
+        for item in (
+            CardType.INFANTRY.value,
+            CardType.CAVALRY.value,
+            CardType.ARTILLERY.value,
+        )
+    }
+
+    wild = [i for i, card in enumerate(cards)
+            if card == CardType.WILDCARD.value]
+
+    result = []
+
+    for item in indices:
+        while len(indices[item]) + len(wild) >= 3 and len(result) < 3:
+            needed = max(0, 3 - len(indices[item]))
+
+            trade = indices[item][:3-needed] + wild[:needed]
+
+            indices[item] = indices[item][3-needed:]
+            wild = wild[needed:]
+
+            result.append(tuple(trade))
+
+    return result
+
+def name_from_playernum(i):
+    # Can be changed to something like
+    # return ["Machiavelli", "Winnie the Pooh", "Sun Tzu", "Caesar", "Cherry Garcia", "John Cena"][i]
+    return f"Player {i + 1}" 
 
 class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
     def __init__(self, game: HighLevelGame, player_id: int, player_index: int):
@@ -176,7 +211,7 @@ Content:
 
 
 class HighLevelGame:
-    def __init__(self, num_players: int):
+    def __init__(self, num_players: int, name_from_playernum: Callable[[int], str] = name_from_playernum): # Callable that takes int & returns str
         self.game = new_game(num_players=num_players)
         self.players = []
         for i in range(num_players):
@@ -188,36 +223,3 @@ class HighLevelGame:
 
     def get_features(self):
         pass # TODO: Implement a method to return game features, such as the map, continents, and territories in a format we can use in our models.
-
-def optimise_indices_for_card_trade(cards):
-    indices = {
-        item: [i for i, card in enumerate(cards) if card == item]
-        for item in (
-            CardType.INFANTRY.value,
-            CardType.CAVALRY.value,
-            CardType.ARTILLERY.value,
-        )
-    }
-
-    wild = [i for i, card in enumerate(cards)
-            if card == CardType.WILDCARD.value]
-
-    result = []
-
-    for item in indices:
-        while len(indices[item]) + len(wild) >= 3 and len(result) < 3:
-            needed = max(0, 3 - len(indices[item]))
-
-            trade = indices[item][:3-needed] + wild[:needed]
-
-            indices[item] = indices[item][3-needed:]
-            wild = wild[needed:]
-
-            result.append(tuple(trade))
-
-    return result
-
-def name_from_playernum(i):
-    # Can be changed to something like
-    # return ["Machiavelli", "Winnie the Pooh", "Sun Tzu", "Caesar", "Cherry Garcia", "John Cena"][i]
-    return f"Player {i + 1}" 
