@@ -145,6 +145,9 @@ Content:
         """Delete a specific private note by index."""
         return self.game.game.notepad_manager.private_notes[self.player_id].pop(note_idx) if self.player_id in self.game.game.notepad_manager.private_notes and 0 <= note_idx < len(self.game.game.notepad_manager.private_notes[self.player_id]) else None # Long conditional lol
 
+    def clear_private_notes(self):
+        self.game.game.notepad_manager.private_notes[self.player_id] = []
+
     def update_private_note(self, note_idk: int, new_content: str):
         """Overwrite a specific private note by index with new content (destructive)"""
         return self.game.game.notepad_manager.private_notes[self.player_id].__setitem__(note_idk, new_content) if self.player_id in self.game.game.notepad_manager.private_notes and 0 <= note_idk < len(self.game.game.notepad_manager.private_notes[self.player_id]) else None # Could have abstracted but copy paste works
