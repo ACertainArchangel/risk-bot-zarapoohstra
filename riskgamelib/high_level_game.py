@@ -114,7 +114,7 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
                         self.game.game.card_manager.trade_cards(cards_to_trade)
 
     # For use by trigrms and LLMs
-    def send_message(self, player_ids: None | list[int], content: str, show_other_recipients=False):
+    def send_message(self, player_ids: None | list[int], content: str, show_recipients=False):
         """Send a message to one or more players. If player_ids is None, send to all other players."""
         if player_ids == None:
             player_ids = [player_id for player_id in self.game.game.players.keys]
@@ -124,7 +124,7 @@ Recipients:
 
 Content:
 {content}
-""" if show_other_recipients else content
+""" if show_recipients else content
         
         for player_id in self.game.game.players.keys:
             if player_id in player_ids:
