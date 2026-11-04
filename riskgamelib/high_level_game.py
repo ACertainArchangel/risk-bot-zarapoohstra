@@ -58,7 +58,7 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
     # return_features when false will return the raw game state instead of the features.
 
     def place_armies(self, territory: str, count: int, dry_run: bool = False, return_features: bool = True): 
-        if not self.is_my_turn() or self.game.game.game_phase != GamePhase.REINFORCEMENT:
+        if not self.is_my_turn() or (self.game.game.game_phase != GamePhase.REINFORCEMENT and self.game.game.game_phase != GamePhase.SETUP):
             return None
         if dry_run:
             deepcopy = copy.deepcopy(self)
@@ -86,6 +86,8 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
 
     def move_in(self, armies: int):
         """Only to be used in the MOVE_IN phase after a successful attack. Move armies into the newly conquered territory."""
+        if not self.is_my_turn() or self.game.game.game_phase != GamePhase.MOVE_IN:
+            return None
         return self.game.game.move_in(self.player_id, armies)
 
     def read_cards(self) -> List[str]:
