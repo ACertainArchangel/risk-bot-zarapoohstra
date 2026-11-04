@@ -133,9 +133,9 @@ Content:
 
     # These will likely only be used by LLMs (methods below this line)
 
-    def read_messages(self) -> List[Dict]: # dict of shape {"from_player_id": str, "from_player_name": str, "to_player_id": str, "content": str, "timestamp": datetime, "is_read": bool} (derrived from the Message dataclass in game/notepad.py)
+    def read_messages(self, unread_only=True, mark_as_read=True) -> List[Dict]: # dict of shape {"from_player_id": str, "from_player_name": str, "to_player_id": str, "content": str, "timestamp": datetime, "is_read": bool} (derrived from the Message dataclass in game/notepad.py)
         """Read all messages sent to this player."""
-        return self.game.game.notepad_manager.get_messages(self.player_id, mark_as_read=True)
+        return self.game.game.notepad_manager.get_unread_messages(self.player_id, mark_as_read=mark_as_read) if unread_only else self.game.game.notepad_manager.get_messages(self.player_id, mark_as_read=mark_as_read)
     
     def read_private_notes(self) -> list[str]:
         """Read this player's private notes."""

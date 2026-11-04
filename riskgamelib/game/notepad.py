@@ -86,12 +86,20 @@ class NotepadManager:
         
         return messages
     
-    def get_unread_messages(self, player_id: str) -> List[Message]:
+    def get_unread_messages(self, player_id: str, mark_as_read: bool = True) -> List[Message]:
         """Get only unread messages for a player."""
         if player_id not in self.messages:
             return []
+
+        messages = self.messages[player_id]
+
+        unread_messages = [msg for msg in messages if not msg.is_read]
+                
+        if mark_as_read:
+            for message in messages:
+                message.is_read = True
         
-        return [msg for msg in self.messages[player_id] if not msg.is_read]
+        return unread_messages
     
     def get_unread_count(self, player_id: str) -> int:
         """Get the number of unread messages for a player."""
