@@ -1,5 +1,5 @@
 import random
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from dataclasses import dataclass
 
 @dataclass
@@ -72,13 +72,16 @@ class CombatEngine:
         return attacker_losses, defender_losses
     
     @classmethod
-    def conduct_battle(cls, attacking_armies: int, defending_armies: int) -> CombatResult:
+    def conduct_battle(cls, attacking_armies: int, defending_armies: int,
+                       attacker_dice_count: Optional[int] = None) -> CombatResult:
         """
         Conduct a single battle between attacking and defending armies.
+        attacker_dice_count defaults to the maximum allowed; the caller validates it.
         Returns detailed combat result.
         """
         # Determine dice counts
-        attacker_dice_count = cls.get_attacker_dice_count(attacking_armies)
+        if attacker_dice_count is None:
+            attacker_dice_count = cls.get_attacker_dice_count(attacking_armies)
         defender_dice_count = cls.get_defender_dice_count(defending_armies)
         
         if attacker_dice_count == 0:

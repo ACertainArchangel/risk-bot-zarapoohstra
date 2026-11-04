@@ -52,6 +52,11 @@ for target in strongest.adjacent_territories:
         print(msg, result.attacker_dice, result.defender_dice)
         break
 
+# A conquest with armies to spare enters the move-in phase: choose how many occupy it
+if game.game_phase == GamePhase.MOVE_IN:
+    pending = game.pending_move_in       # {'from', 'to', 'min', 'max'}
+    game.move_in(pid, pending['max'])    # anything from min to max (all but one)
+
 # Fortify (optional), then end the turn
 game.start_fortify_phase(pid)
 ok, msg = game.end_turn(pid)

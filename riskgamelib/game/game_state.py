@@ -15,6 +15,7 @@ class GamePhase(Enum):
     SETUP = "setup"
     REINFORCEMENT = "reinforcement"
     ATTACK = "attack"
+    MOVE_IN = "move_in"  # choosing how many armies occupy a just-conquered territory
     FORTIFY = "fortify"
     GAME_OVER = "game_over"
 
@@ -42,6 +43,10 @@ class GameState:
         # Setup tracking
         self.setup_armies_remaining = 0
         self.initial_territories_assigned = False
+
+        # Per-turn attack tracking
+        self.captured_this_turn = False  # earns one card at end of turn
+        self.pending_move_in: Optional[Dict] = None  # {'from', 'to', 'min', 'max'} after a conquest
         
         # Available player colors
         self.available_colors = [
@@ -245,8 +250,9 @@ class GameState:
         
         return True, "Attack phase started"
     
-    def attack_territory(self, player_id: str, from_territory: str, to_territory: str) -> Tuple[bool, str, Optional[CombatResult]]:
-        """Execute an attack between territories."""
+    def attack_territory(self, player_id: str, from_territory: str, to_territory: str,
+                         num_dice: Optional[int] = None) -> Tuple[bool, str, Optional[CombatResult]]:
+        """Execute one roll of an attack. num_dice defaults to the maximum allowed."""
         if self.game_phase != GamePhase.ATTACK:
             return False, "Not in attack phase", None
         
@@ -272,9 +278,13 @@ class GameState:
         
         if not self.territory_manager.are_adjacent(from_territory, to_territory):
             return False, "Territories are not adjacent", None
-        
+
+        max_dice = CombatEngine.get_attacker_dice_count(from_terr.army_count)
+        if num_dice is not None and not 1 <= num_dice <= max_dice:
+            return False, f"Can roll 1 to {max_dice} dice from {from_territory}", None
+
         # Conduct battle
-        result = CombatEngine.conduct_battle(from_terr.army_count, to_terr.army_count)
+        result = CombatEngine.conduct_battle(from_terr.army_count, to_terr.army_count, num_dice)
         
         # Apply losses
         from_terr.remove_armies(result.attacker_losses)
@@ -290,15 +300,20 @@ class GameState:
             
             current_player.add_territory(to_territory)
             to_terr.set_owner(player_id)
-            to_terr.add_armies(1)  # Minimum 1 army must occupy
-            from_terr.remove_armies(1)  # Move 1 army to conquered territory
-            
-            # Award Risk card
-            card = self.card_manager.draw_card()
-            if card:
-                current_player.add_card(card)
-                self.log_event(f"{current_player.name} receives a {card} card")
-            
+
+            # Move in at least the attacking armies that survived this roll (always the
+            # dice rolled, since a conquering roll costs the attacker nothing); move_in() can add more
+            min_move = min(len(result.attacker_dice) - result.attacker_losses, from_terr.army_count - 1)
+            to_terr.add_armies(min_move)
+            from_terr.remove_armies(min_move)
+            max_move = min_move + from_terr.army_count - 1
+            if max_move > min_move:
+                self.pending_move_in = {'from': from_territory, 'to': to_territory,
+                                        'min': min_move, 'max': max_move}
+
+            # The card is awarded once, at end of turn
+            self.captured_this_turn = True
+
             # Check if defender is eliminated
             if defender and len(defender.territories) == 0:
                 defender.is_eliminated = True
@@ -310,8 +325,11 @@ class GameState:
             
             # Check for victory
             if len(current_player.territories) == len(self.territory_manager.territories):
+                self.pending_move_in = None
                 self._end_game(current_player)
-        
+            elif self.pending_move_in:
+                self.game_phase = GamePhase.MOVE_IN
+
         # Log the battle
         defender_name = self.players[to_terr.owner].name if to_terr.owner else "Unknown"
         battle_log = CombatEngine.format_battle_result(
@@ -320,16 +338,45 @@ class GameState:
         self.log_event(battle_log)
         
         return True, "Attack completed", result
-    
+
+    def move_in(self, player_id: str, army_count: int) -> Tuple[bool, str]:
+        """
+        Choose how many armies occupy the territory just conquered (total, including
+        the minimum already moved), then return to the attack phase.
+        """
+        if self.game_phase != GamePhase.MOVE_IN:
+            return False, "Not in move-in phase"
+
+        current_player = self.get_current_player()
+        if not current_player or current_player.player_id != player_id:
+            return False, "Not your turn"
+
+        pending = self.pending_move_in
+        if not pending:
+            return False, "No conquest to move into"
+
+        if not pending['min'] <= army_count <= pending['max']:
+            return False, f"Must move in {pending['min']} to {pending['max']} armies"
+
+        extra = army_count - pending['min']
+        self.territory_manager.get_territory(pending['from']).remove_armies(extra)
+        self.territory_manager.get_territory(pending['to']).add_armies(extra)
+        self.pending_move_in = None
+        self.game_phase = GamePhase.ATTACK
+
+        self.log_event(f"{current_player.name} moved {army_count} armies into {pending['to']}")
+
+        return True, f"Moved {army_count} armies into {pending['to']}"
+
     def start_fortify_phase(self, player_id: str) -> Tuple[bool, str]:
         """Start the fortify phase for the current player."""
         current_player = self.get_current_player()
         if not current_player or current_player.player_id != player_id:
             return False, "Not your turn"
-        
+
         if self.game_phase != GamePhase.ATTACK:
             return False, "Must be in attack phase"
-        
+
         self.game_phase = GamePhase.FORTIFY
         self.log_event(f"{current_player.name} begins fortify phase")
         
@@ -378,7 +425,12 @@ class GameState:
         
         if self.game_phase == GamePhase.REINFORCEMENT and current_player.army_count > 0:
             return False, "Must place all reinforcement armies before ending turn"
-        
+
+        if self.game_phase == GamePhase.MOVE_IN:
+            return False, "Must choose how many armies to move in before ending turn"
+
+        self._close_turn(current_player)
+
         # Advance to next player
         self.advance_turn()
         next_player = self.get_current_player()
@@ -389,7 +441,17 @@ class GameState:
             self.log_event(f"Turn {self.turn_number}: {next_player.name}'s turn begins")
         
         return True, f"Turn ended. Next player: {next_player.name if next_player else 'Unknown'}"
-    
+
+    def _close_turn(self, player: Player) -> None:
+        """Award the turn's card (one per turn with a conquest) and reset per-turn state."""
+        if self.captured_this_turn:
+            card = self.card_manager.draw_card()
+            if card:
+                player.add_card(card)
+                self.log_event(f"{player.name} receives a {card} card")
+        self.captured_this_turn = False
+        self.pending_move_in = None
+
     def auto_advance_phase(self) -> bool:
         """
         Automatically advance to the next appropriate phase based on game state.
@@ -442,6 +504,11 @@ class GameState:
                 return True, f"Can {action_type} during attack phase"
             return False, f"Cannot {action_type} during attack phase"
 
+        elif self.game_phase == GamePhase.MOVE_IN:
+            if action_type == "move_in":
+                return True, f"Can {action_type} during move-in phase"
+            return False, f"Cannot {action_type} during move-in phase"
+
         elif self.game_phase == GamePhase.FORTIFY:
             if action_type == "fortify_position":
                 return True, f"Can {action_type} during fortify phase"
@@ -475,9 +542,12 @@ class GameState:
             # Check if any attacks are possible
             if self._can_attack_somewhere(player_id):
                 actions.append("attack_territory")
-            
+
             return actions
-            
+
+        elif self.game_phase == GamePhase.MOVE_IN:
+            return ["move_in"]
+
         elif self.game_phase == GamePhase.FORTIFY:
             actions = ["end_turn"]  # Can always end turn
 
@@ -531,9 +601,17 @@ class GameState:
             self.game_phase = GamePhase.FORTIFY
             self.log_event(f"{current_player.name} forced to fortify phase ({reason})")
             return True
-            
+
+        elif self.game_phase == GamePhase.MOVE_IN:
+            # Keep the minimum already moved in and return to attacking
+            self.pending_move_in = None
+            self.game_phase = GamePhase.ATTACK
+            self.log_event(f"{current_player.name} forced back to attack phase ({reason})")
+            return True
+
         elif self.game_phase == GamePhase.FORTIFY:
             # Force end turn and advance to next player
+            self._close_turn(current_player)
             self.advance_turn()
             next_player = self.get_current_player()
             
@@ -623,6 +701,8 @@ class GameState:
             'current_player_id': current_player.player_id if current_player else None,
             'players': [p.to_dict() for p in self.players.values()],
             'setup_armies_remaining': self.setup_armies_remaining,
+            'captured_this_turn': self.captured_this_turn,
+            'pending_move_in': self.pending_move_in,
             'created_at': self.created_at.isoformat()
         }
     
