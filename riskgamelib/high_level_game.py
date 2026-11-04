@@ -4,6 +4,7 @@ from .game.game_state import GameState
 import uuid
 from typing import List, Dict, Optional
 from riskgamelib import new_game
+import copy
 
 class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
     def __init__(self, game: HighLevelGame, player_id: int, player_index: int):
@@ -51,16 +52,28 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
     # return_features when false will return the raw game state instead of the features.
 
     def place_armies(self, territory: str, count: int, dry_run: bool = False, return_features: bool = True): 
-        pass
+        if dry_run:
+            deepcopy = copy.deepcopy(self)
+            return deepcopy.place_armies(territory, count, dry_run=False, return_features=return_features)
+        else:
+            pass # TODO: Actually implement it
 
     def attack(self, from_territory: str, to_territory: str, attacking_armies: int, dry_run: bool = False, return_features: bool = True):
-        pass
+        if dry_run:
+                deepcopy = copy.deepcopy(self)
+                return deepcopy.attack(from_territory, to_territory, attacking_armies, dry_run=False, return_features=return_features)
+        else:
+            pass # TODO: Actually implement it
 
     def fortify(self, from_territory: str, to_territory: str, moving_armies: int, dry_run: bool = False, return_features: bool = True):
-        pass
+        if dry_run:
+            deepcopy = copy.deepcopy(self)
+            return deepcopy.attack(from_territory, to_territory, moving_armies, dry_run=False, return_features=return_features)
+        else:
+            pass # TODO: Actually implement it
 
     def read_cards(self) -> List[str]:
-        pass
+        return self.game.game.players[self.player_id].cards
 
     def trade_cards(self, card_indices: None | List[int], dry_run: bool = False, return_features: bool = True):
         if card_indices is None:
