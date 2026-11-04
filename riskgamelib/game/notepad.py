@@ -41,10 +41,11 @@ class NotepadManager:
     """Manages private notes and messages between players."""
     
     def __init__(self):
-        self.private_notes: Dict[str, str] = {}  # player_id -> private notes
+        # WARNING! I CHANGED THIS FROM STRING TO LIST OF STRINGS BECAUSE I THINK IT MAKES MORE SENSE FOR PRIVATE NOTES TO BE A LIST OF STRINGS RATHER THAN A SINGLE STRING IF THIS BREAKS ANYTHING DEAR READER/CONTRIBUTOR PLEASE FIX IT THANK YOU WHY AM I YELLING *gasp*. 
+        self.private_notes: Dict[str, list[str]] = {}  # player_id -> private notes
         self.messages: Dict[str, List[Message]] = {}  # player_id -> list of messages received
     
-    def get_private_notes(self, player_id: str) -> str:
+    def _notes(self, player_id: str) -> str:
         """Get a player's private notes."""
         return self.private_notes.get(player_id, "")
     
