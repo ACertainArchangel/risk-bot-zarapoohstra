@@ -44,7 +44,7 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
         if not self.is_my_turn():
             return None
         else:
-            return self.game.game.game_phase # Game game game game game game game game phase
+            return self.game.game.game_phase # Game game game game game game game phase
 
     # dry_run doesn't affect the game state but it still returns what the game state would be if the action were taken.
     # In the case of stochaistic actions such as combat, it will return the expected value of the game state after the action is taken.
