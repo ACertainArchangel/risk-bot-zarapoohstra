@@ -240,5 +240,9 @@ class HighLevelGame:
         territory = self.game.territory_manager.get_territory(territory_name)
         return territory.to_dict() if territory else None
 
-    def get_features(self):
-        pass # TODO: Implement a method to return game features, such as the map, continents, and territories in a format we can use in our models.
+    def get_features(self) -> dict:
+        features = {}
+
+        features["sample feature"] = None
+
+        return features
