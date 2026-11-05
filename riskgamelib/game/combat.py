@@ -1,4 +1,7 @@
 import random
+from collections import defaultdict
+from functools import lru_cache
+from itertools import product
 from typing import List, Optional, Tuple
 from dataclasses import dataclass
 
@@ -147,5 +150,70 @@ class CombatEngine:
         
         if result.territory_conquered:
             message += f"🎉 {to_territory} has been conquered!"
-        
+
         return message
+
+
+@lru_cache(maxsize=None)
+def roll_outcome_probabilities(attacker_dice: int, defender_dice: int) -> Tuple[Tuple[int, int, float], ...]:
+    """Exact (attacker_losses, defender_losses, probability) for one roll, by enumerating every roll."""
+    counts = {}
+    for roll in product(range(1, 7), repeat=attacker_dice + defender_dice):
+        losses = CombatEngine.resolve_combat(sorted(roll[:attacker_dice], reverse=True),
+                                             sorted(roll[attacker_dice:], reverse=True))
+        counts[losses] = counts.get(losses, 0) + 1
+    total = 6 ** (attacker_dice + defender_dice)
+    return tuple((a, d, n / total) for (a, d), n in sorted(counts.items()))
+
+
+class BattleOdds:
+    """
+    Exact odds for attacking until the attacking territory is down to 1 army or the defender is
+    wiped out, always rolling the most dice allowed. "attackers" is the whole attacking territory,
+    including the army that must stay behind. Tables grow lazily, bottom-up (no recursion limit).
+    """
+    _win: List[List[float]] = [[1.0]]  # _win[a][d] = P(a territory holding a armies conquers d defenders)
+
+    @classmethod
+    def win_probability(cls, attackers: int, defenders: int) -> float:
+        if attackers >= len(cls._win) or defenders >= len(cls._win[0]):
+            cls._grow(max(attackers + 1, 2 * len(cls._win)), max(defenders + 1, 2 * len(cls._win[0])))
+        return cls._win[attackers][defenders]
+
+    @classmethod
+    def _grow(cls, rows: int, cols: int) -> None:
+        win = [[0.0] * cols for _ in range(rows)]
+        for a in range(rows):
+            for d in range(cols):
+                if d == 0:
+                    win[a][d] = 1.0
+                elif a >= 2:
+                    rolls = roll_outcome_probabilities(CombatEngine.get_attacker_dice_count(a),
+                                                       CombatEngine.get_defender_dice_count(d))
+                    win[a][d] = sum(p * win[a - al][d - dl] for al, dl, p in rolls)
+        cls._win = win
+
+    @staticmethod
+    @lru_cache(maxsize=None)
+    def win_survivors(attackers: int, defenders: int) -> Tuple[float, ...]:
+        """dist[k] = P(the attacker conquers and is left with k armies in the attacking territory)."""
+        dist = [0.0] * (attackers + 1)
+        buckets = defaultdict(dict)  # a + d -> {(a, d): probability}; every roll lowers a + d
+        buckets[attackers + defenders][(attackers, defenders)] = 1.0
+        for total in range(attackers + defenders, 0, -1):
+            for (a, d), p in buckets.pop(total, {}).items():
+                if d == 0:
+                    dist[a] += p
+                elif a >= 2:
+                    for al, dl, q in roll_outcome_probabilities(CombatEngine.get_attacker_dice_count(a),
+                                                                CombatEngine.get_defender_dice_count(d)):
+                        nxt = (a - al, d - dl)
+                        bucket = buckets[nxt[0] + nxt[1]]
+                        bucket[nxt] = bucket.get(nxt, 0.0) + p * q
+        return tuple(dist)
+
+    @classmethod
+    def breakthrough_probability(cls, attackers: int, front: int, second_line: int) -> float:
+        """P(conquer the front territory, move in all but one army, then conquer the second-line territory from there)."""
+        return sum(p * cls.win_probability(k - 1, second_line)
+                   for k, p in enumerate(cls.win_survivors(attackers, front)) if k >= 3)

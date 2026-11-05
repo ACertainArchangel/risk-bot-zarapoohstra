@@ -8,6 +8,7 @@ from itertools import combinations_with_replacement
 
 from . import new_game
 from .game.game_state import GamePhase
+from .game.combat import BattleOdds
 
 import numpy as np
 
@@ -365,7 +366,7 @@ class HighLevelGame:
 
         features["army_share"] = None # TODO: my armies / all yall's armies
 
-        features["interior_army_fraction"] = None # TODO: Front line armies / total armies
+        features["interior_army_fraction"] = None # TODO: Non-front line armies / total armies
 
         features["second_line_ratio_average"] = None # TODO: If all front line territories suddenly turned what would front_line_army_ratio_average be. Zero if second line does not exist.
 
@@ -373,11 +374,19 @@ class HighLevelGame:
 
         features["second_line_ratio_worst"] = None # TODO: If all front line territories suddenly turned what would front_line_army_ratio_average_worst be. Zero if second line does not exist.
 
-        features["third_line_ratio_average"] = None # TODO: If all front line and second line territories suddenly turned what would front_line_army_ratio_average be. Zero if third line does not exist.
-        
-        features["third_line_ratio_totals"] = None # TODO: If all front line and second line territories suddenly turned what would front_line_army_ratio_average_totals be. Zero if third line does not exist.
-        
-        features["third_line_ratio_worst"] = None # TODO: If all front line and second line territories suddenly turned what would front_line_army_ratio_average_worst be. Zero if third line does not exist.
+        # Worst route E -> F -> S: an adjacent enemy stack E conquers front territory F, moves in all but
+        # one army, then conquers second-line territory S. Zero if second line does not exist.
+        # Armies are rounded (expected-value dry runs make them fractional); an owned territory holds at least 1.
+        mine = {t.name for t in players_territories}
+        front_names = {t.name for t in players_territories if any(n not in mine for n in t.adjacent_territories)}
+        breakthrough = 0.0
+        for f in (tm.get_territory(n) for n in front_names):
+            second_line = [tm.get_territory(n) for n in f.adjacent_territories if n in mine and n not in front_names]
+            for e in (tm.get_territory(n) for n in f.adjacent_territories if n not in mine):
+                for s in second_line:
+                    breakthrough = max(breakthrough, BattleOdds.breakthrough_probability(
+                        max(1, round(e.army_count)), max(1, round(f.army_count)), max(1, round(s.army_count))))
+        features["enemy_breakthrough_max_probability"] = breakthrough
 
         return features
 
