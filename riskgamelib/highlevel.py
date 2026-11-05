@@ -298,7 +298,7 @@ class HighLevelGame:
         territory = self.game.territory_manager.get_territory(territory_name)
         return territory.to_dict() if territory else None
 
-    def _features_from_player(self, player) -> dict:
+    def _features_from_player(self, player, front_line_prob_lose_def_worst = True, front_line_prob_win_atk_best = True) -> dict:
 
         features = {}
 
@@ -331,12 +331,16 @@ class HighLevelGame:
         us_border_troops = 0
         them_border_troops = 0
         counted_troops_in = []
+        worst_loss_prob = 1
+        best_win_prob = 0
         for t in players_territories:
             adjacent_territories = [tm.get_territory(name) for name in t.adjacent_territories]
             for adj in adjacent_territories:
                 if adj not in players_territories:
                     border_sa += 1
                     ratios_us_them.append(t.army_count/adj.army_count)
+                    worst_loss_prob = min(worst_loss_prob, BattleOdds.win_probability(max(round(adj.army_count), 1), max(1, round(t.army_count)))) # HACK: This is a temporary approximation of the true expected value of win probability. This needs to be fixed.
+                    best_win_prob = max(best_win_prob, BattleOdds.win_probability(max(1, round(t.army_count)), max(1, round(adj.army_count)))) # We need a property that retains the same wipeout probability as before fractional troops were attained. We can use a ".last_whole_troop_count". Often the rounded val is the exact same as the last whole troop count is the same so this HACK is fine for now.
 
                     if adj not in counted_troops_in:
                         counted_troops_in.append(adj)
@@ -349,22 +353,19 @@ class HighLevelGame:
 
         features["border_surface_area"] = border_sa
         features["territories"] = len(players_territories)
-
         if ratios_us_them:
             features["front_line_army_ratio_average_totals"] = us_border_troops/them_border_troops # front-line army ratio totals on borders vs total enemies on borders (not topology weighted)
             features["front_line_army_ratio_average"] = sum(ratios_us_them)/border_sa
-            features["front_line_army_ratio_worst"] = min(ratios_us_them)
         else:
             features["front_line_army_ratio_average_totals"] = 0
             features["front_line_army_ratio_average"] = 0
-            features["front_line_army_ratio_worst"] = 0
 
 
         features["cards_held"] = len(p.cards)
 
         features["eliminated"] = p.is_eliminated
 
-        features["army_share"] = None # TODO: my armies / all yall's armies
+        features["army_share"] = sum([t.army_count for t in tm.get_territories_by_owner(p.player_id)]) / sum([sum([t.army_count for t in tm.get_territories_by_owner(enemy.player_id)]) for enemy in g.players.values if enemy.player_id!=p.player_id])
 
         features["interior_army_fraction"] = None # TODO: Non-front line armies / total armies
 
@@ -372,13 +373,17 @@ class HighLevelGame:
 
         features["second_line_ratio_totals"] = None # TODO: If all front line territories suddenly turned what would front_line_army_ratio_average_totals be. Zero if second line does not exist.
 
-        features["second_line_ratio_worst"] = None # TODO: If all front line territories suddenly turned what would front_line_army_ratio_average_worst be. Zero if second line does not exist.
+        if front_line_prob_lose_def_worst:
+            features["worst_front_line_defense_lose_prob"] = worst_loss_prob
+        if front_line_prob_win_atk_best:
+            features["best_front_line_attack_win_prob"] = best_win_prob
+
 
         # Worst route E -> F -> S: an adjacent enemy stack E conquers front territory F, moves in all but
         # one army, then conquers second-line territory S. Zero if second line does not exist.
         # Armies are rounded (expected-value dry runs make them fractional); an owned territory holds at least 1.
-        mine = {t.name for t in players_territories}
-        front_names = {t.name for t in players_territories if any(n not in mine for n in t.adjacent_territories)}
+        mine = {t.name for t in players_territories} # A set not a dict
+        front_names = {t.name for t in players_territories if any(n not in mine for n in t.adjacent_territories)} # A set not a dict
         breakthrough = 0.0
         for f in (tm.get_territory(n) for n in front_names):
             second_line = [tm.get_territory(n) for n in f.adjacent_territories if n in mine and n not in front_names]

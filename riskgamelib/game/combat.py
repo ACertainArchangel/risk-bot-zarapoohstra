@@ -166,7 +166,7 @@ def roll_outcome_probabilities(attacker_dice: int, defender_dice: int) -> Tuple[
     return tuple((a, d, n / total) for (a, d), n in sorted(counts.items()))
 
 
-class BattleOdds:
+class BattleOdds: # We must prove rolling max is the universally optimal strategy in terms of tpk-prob for both attacker and defender. (total-party-kill)
     """
     Exact odds for attacking until the attacking territory is down to 1 army or the defender is
     wiped out, always rolling the most dice allowed. "attackers" is the whole attacking territory,
