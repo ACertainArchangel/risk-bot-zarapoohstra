@@ -371,9 +371,13 @@ class HighLevelGame:
 
         own_territories = tm.get_territories_by_owner(p.player_id)
 
-        front_line_territories = {t for t in own_territories if any(n not in own_territories for n in t.adjacent_territories)} # Set comprehentions!
-        second_line_territories = {t for t in own_territories if (not any(n not in own_territories for n in t.adjacent_territories)) and any(n in front_line_territories for n in t.adjacent_territories)}
-        interior_territories = {t for t in own_territories if (not any(n not in own_territories for n in t.adjacent_territories))}
+        front_line_territories = {t.name for t in own_territories if any(n not in own_territories for n in t.adjacent_territories)} # Set comprehentions!
+        second_line_territories = {t.name for t in own_territories if (not any(n not in own_territories for n in t.adjacent_territories)) and any(n in front_line_territories for n in t.adjacent_territories)}
+        interior_territories = {t.name for t in own_territories if (not any(n not in own_territories for n in t.adjacent_territories))}
+
+        front_line_territories = [tm.get_territory(n) for n in front_line_territories]
+        second_line_territories = [tm.get_territory(n) for n in second_line_territories]
+        interior_territories = [tm.get_territory(n) for n in interior_territories]
 
         front_line_armies = sum(t.army_count for t in front_line_territories)
         second_line_armies = sum(t.army_count for t in second_line_territories)
@@ -388,7 +392,7 @@ class HighLevelGame:
                 if adj in t.adjacent_territories:
                     second_to_front_ratios.append(adj.army_count/t.army_count)
 
-        features["second_line_ratio_average"] = sum(second_to_front_ratios)/len(second_to_front_ratios)
+        features["second_line_ratio_average"] = sum(second_to_front_ratios)/len(second_to_front_ratios) if second_to_front_ratios else 0
 
         features["second_line_ratio_totals"] = second_line_armies/front_line_armies
 
