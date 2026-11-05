@@ -367,7 +367,7 @@ class HighLevelGame:
 
         my_armies = sum([t.army_count for t in tm.get_territories_by_owner(p.player_id)])
 
-        features["army_share"] = my_armies / sum([sum([t.army_count for t in tm.get_territories_by_owner(enemy.player_id)]) for enemy in g.players.values() if enemy.player_id!=p.player_id])
+        features["army_share"] = my_armies / sum(t.army_count for t in tm.get_all_territories())
 
         own_territories = tm.get_territories_by_owner(p.player_id)
 
