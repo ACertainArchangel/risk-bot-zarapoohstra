@@ -40,6 +40,7 @@ def name_from_playernum(i):
     return f"Player {i + 1}"
 
 class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
+    """Created by HighLevelGame do not construct manually."""
     def __init__(self, game: HighLevelGame, player_id: str, player_index: int):
         self.game = game
         self.player_id = player_id
@@ -85,7 +86,10 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
     # Any action that isn't legal right now returns None (dry run or not).
 
     def _dry_run(self, method: str, *args, return_features: bool = True, **kwargs):
-        """Run `method` on a deep copy; return the resulting features/state, or None if the action was refused."""
+        """
+        Run `method` on a deep copy; return the resulting features/state, or None if the action was refused.
+        Using return_features = False returns the game state instead (the embedded low level game object).
+        """
         sim = copy.deepcopy(self)
         result = getattr(sim, method)(*args, dry_run=False, **kwargs)
         if result is None or result[0] is False:
@@ -223,11 +227,10 @@ Content:
         except KeyError:
             return None
 
-    # These will likely be used by nobody but it's here for completeness
+    # This will likely be used by nobody but it's here for completeness
 
     def get_game_state(self):
         return self.game.game # As in the object behind our wrapper. GameState not HighLevelGame.
-
 
 
 class HighLevelGame:
@@ -238,6 +241,54 @@ class HighLevelGame:
             success, playerid, message = self.game.add_player(name_from_playernum(i))
             self.players.append(PlayerHighLevel(self, playerid, i))
 
+    @property
+    def game_id(self):
+        return self.game.game_id
+    @property
+    def num_players(self):
+        return self.game.num_players
+    @property
+    def game_phase(self):
+        return self.game.game_phase
+    @property
+    def phase(self):
+        """Alias of game_phase for ease of use"""
+        return self.game.game_phase
+    @property
+    def turn_number(self):
+        return self.game.turn_number
+    @property
+    def player_order(self):
+        return self.game.player_order
+    @property
+    def current_player_index(self):
+        return self.game.current_player_index
+    @property
+    def created_at(self):
+        return self.game.created_at
+    @property
+    def territory_manager(self):
+        return self.game.territory_manager
+    @property
+    def card_manager(self):
+        return self.game.card_manager
+    @property
+    def notepad_manager(self):
+        return self.game.notepad_manager
+    @property
+    def game_log(self):
+        return self.game.game_log
+    @property
+    def setup_armies_remaining(self):
+        return self.game.setup_armies_remaining
+    @property
+    def captured_this_turn(self):
+        return self.game.captured_this_turn
+    @property
+    def pending_move_in(self):
+        return self.game.pending_move_in
+
+    @property
     def current_player(self) -> PlayerHighLevel:
         current_id = self.game.get_current_player().player_id
         return next(p for p in self.players if p.player_id == current_id)
@@ -373,3 +424,6 @@ class HighLevelGame:
         features["to_move"][to_move] = 1
 
         return features
+
+    def get_territories(self):
+        return self.game.territory_manager.to_dict()
