@@ -363,6 +363,22 @@ class HighLevelGame:
 
         features["eliminated"] = p.is_eliminated
 
+        features["army_share"] = None # TODO: my armies / all yall's armies
+
+        features["interior_army_fraction"] = None # TODO: Front line armies / total armies
+
+        features["second_line_ratio_average"] = None # TODO: If all front line territories suddenly turned what would front_line_army_ratio_average be. Zero if second line does not exist.
+
+        features["second_line_ratio_totals"] = None # TODO: If all front line territories suddenly turned what would front_line_army_ratio_average_totals be. Zero if second line does not exist.
+
+        features["second_line_ratio_worst"] = None # TODO: If all front line territories suddenly turned what would front_line_army_ratio_average_worst be. Zero if second line does not exist.
+
+        features["third_line_ratio_average"] = None # TODO: If all front line and second line territories suddenly turned what would front_line_army_ratio_average be. Zero if third line does not exist.
+        
+        features["third_line_ratio_totals"] = None # TODO: If all front line and second line territories suddenly turned what would front_line_army_ratio_average_totals be. Zero if third line does not exist.
+        
+        features["third_line_ratio_worst"] = None # TODO: If all front line and second line territories suddenly turned what would front_line_army_ratio_average_worst be. Zero if third line does not exist.
+
         return features
 
     def get_features(self, as_player, **kwargs) -> dict:
