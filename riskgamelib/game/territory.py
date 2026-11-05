@@ -22,7 +22,7 @@ class Territory:
         return self.army_count > 1
     
     def can_be_attacked(self) -> bool:
-        """Check if this territory can be attacked (has an owner)."""
+        """Check if this territory can be attacked (has an owner).""" # Um okay
         return self.owner is not None
     
     def add_armies(self, count: int) -> None:

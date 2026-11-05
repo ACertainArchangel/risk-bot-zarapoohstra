@@ -9,6 +9,10 @@ from itertools import combinations_with_replacement
 from . import new_game
 from .game.game_state import GamePhase
 
+import numpy as np
+
+from .data import TERRITORY_DATA
+
 _CARD_TYPES = ("Infantry", "Cavalry", "Artillery", "Wild")
 
 def best_trade_plan(cards, card_manager) -> list[tuple[str, str, str]]:
@@ -38,7 +42,7 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
         self.game = game
         self.player_id = player_id
         self.player_index = player_index
-
+        self.player = self.game.game.players[player_id]
         self.name = game.game.players[player_id].name
 
     @property
@@ -208,8 +212,8 @@ Content:
     # May technically belong to the domain of the game itself but I want to include it here so the model can interface with the game entirely with methods of the PlayerHighLevel class.
     # Think of it as a "player.observe()".
     # Observation belongs to the player so this still makes sense in the OOP sense.
-    def get_game_features(self):
-        return self.game.get_features()
+    def get_game_features(self, **kwargs):
+        return self.game.get_features(self.player, **kwargs)
 
     def about_player(self, player_id) -> Dict:
         try:
@@ -240,9 +244,130 @@ class HighLevelGame:
         territory = self.game.territory_manager.get_territory(territory_name)
         return territory.to_dict() if territory else None
 
-    def get_features(self) -> dict:
+    def _features_from_player(self, player) -> dict:
+
         features = {}
 
-        features["sample feature"] = None
+        g = self.game
+        p = player
+        tm = self.game.territory_manager
+        cm = self.game.card_manager
+
+        income, _ = g.calculate_income(p)
+        features["income"] = income
+
+        players_territories = tm.get_territories_by_owner(p.player_id)
+
+        north_american_territories_owned = [t for t in players_territories if t.continent=="North America"]
+        south_american_territories_owned = [t for t in players_territories if t.continent=="South America"]
+        african_territories_owned = [t for t in players_territories if t.continent=="Africa"]
+        australian_territories_owned = [t for t in players_territories if t.continent=="Australia"]
+        asian_territories_owned = [t for t in players_territories if t.continent=="Asia"]
+        european_territories_owned = [t for t in players_territories if t.continent=="Europe"]
+        
+        features["distance_to_completing_north_america"] = 9-len(north_american_territories_owned)
+        features["distance_to_completing_south_america"] = 4-len(south_american_territories_owned)
+        features["distance_to_completing_africa"] = 6-len(african_territories_owned)
+        features["distance_to_completing_australia"] = 4-len(australian_territories_owned)
+        features["distance_to_completing_asia"] = 12-len(asian_territories_owned)
+        features["distance_to_completing_europe"] = 7-len(european_territories_owned)
+
+        border_sa = 0
+        ratios_us_them = []
+        us_border_troops = 0
+        them_border_troops = 0
+        counted_troops_in = []
+        for t in players_territories:
+            adjacent_territories = [tm.get_territory(name) for name in t.adjacent_territories]
+            for adj in adjacent_territories:
+                if adj not in players_territories:
+                    border_sa += 1
+                    ratios_us_them.append(t.army_count/adj.army_count)
+
+                    if adj not in counted_troops_in:
+                        counted_troops_in.append(adj)
+                        them_border_troops += adj.army_count
+
+                    if t not in counted_troops_in:
+                        counted_troops_in.append(t)
+                        us_border_troops += t.army_count
+
+
+        features["border_surface_area"] = border_sa
+        features["territories"] = len(players_territories)
+
+        if ratios_us_them:
+            features["front_line_army_ratio_average_totals"] = us_border_troops/them_border_troops # front-line army ratio totals on borders vs total enemies on borders (not topology weighted)
+            features["front_line_army_ratio_average"] = sum(ratios_us_them)/border_sa
+            features["front_line_army_ratio_worst"] = min(ratios_us_them)
+        else:
+            features["front_line_army_ratio_average_totals"] = 0
+            features["front_line_army_ratio_average"] = 0
+            features["front_line_army_ratio_worst"] = 0
+
+
+        features["cards_held"] = len(p.cards)
+
+        features["eliminated"] = p.is_eliminated
+
+        return features
+
+    def get_features(self, as_player, **kwargs) -> dict:
+        """Dump a bunch of features."""
+
+        phase_encoding = kwargs.get("phase_encoding", "1Hot")
+
+        g = self.game
+        p = as_player
+        tm = self.game.territory_manager
+        cm = self.game.card_manager
+
+        features = {}
+
+        if phase_encoding == "1Hot":
+            features["phase"] = np.zeros(len(GamePhase))
+            features["phase"][list(GamePhase).index(g.game_phase)] = 1
+        elif phase_encoding == "Ordinal":
+            features["phase"] = list(GamePhase).index(g.game_phase)
+        else:
+            raise ValueError("Currently accepted phase encodings are '1Hot' and 'Ordinal'.")
+
+
+        assert not (p.army_count and (g.game_phase!=GamePhase.REINFORCEMENT and g.game_phase!=GamePhase.SETUP))
+        features["armies_to_deploy"] = p.army_count ####################################################################### THIS IS THE ONLY ABSOLUTE ARMY FEATURE!!!
+        features["has_captured_territory"] = g.captured_this_turn and (g.get_current_player().player_id == p.player_id)
+
+        start = g.player_order.index(p.player_id)
+        players_in_order = [g.players[g.player_order[(start + i)%g.num_players]] for i in range(0, g.num_players)]
+        features["players"] = list(map(self._features_from_player, players_in_order)) # Players starting with me ending in future peeps.
+
+        territories_by_player = [0]
+
+        players_in_order_no_me = copy.copy(players_in_order)
+        players_in_order_no_me.pop(0)
+
+        for player in players_in_order_no_me:
+            territories_by_player.append(len(player.territories))
+
+        features["strongest_opponent_by_territories_idx"] = np.argmax(territories_by_player)
+
+        troop_counts_by_player = [0]
+        
+        for player in players_in_order_no_me:
+            troop_counts_by_player.append(sum([tm.get_territory(t).army_count for t in player.territories]))
+
+        features["strongest_opponent_by_troop_count_idx"] = np.argmax(troop_counts_by_player)
+
+
+        other_players = features["players"][1:]
+        other_players = [p for p in other_players if not p["eliminated"]]
+        features["average_of_opponent_features"] = (
+            {k: sum(d[k] for d in other_players) / len(other_players) for k in other_players[0]}
+            if other_players else None
+        )
+
+        to_move = (g.current_player_index - start) % len(g.player_order)   # 0 = me, 1 = next player, ...
+        features["to_move"] = np.zeros(len(g.player_order))
+        features["to_move"][to_move] = 1
 
         return features

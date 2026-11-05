@@ -8,7 +8,7 @@ The proposal never quantifies data volume. It should state targets for games and
 What is missing:
 1    Feature scaling or standardization for the logistic model.
 2    Precise definitions of the turn-order and phase features.
-3     The proposal does not say how many players per game, how seats are rotated, or whether LLMs face the bot one-on-one or in mixed lineups.
+3    The proposal does not say how many players per game, how seats are rotated, or whether LLMs face the bot one-on-one or in mixed lineups.
 3    The two players playing against their own bot is too small and too biased a sample to support a statistical claim. Results against humans should be reported as anecdotal, not as part of the headline result.
 
 Overall, the project is creative, technically thoughtful, and well grounded in the literature. 

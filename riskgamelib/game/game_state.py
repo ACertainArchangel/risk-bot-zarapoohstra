@@ -236,17 +236,24 @@ class GameState:
             self._calculate_reinforcements(current_player)
         
         self.log_event("Setup complete! Main game begins.")
-    
-    def _calculate_reinforcements(self, player: Player) -> None:
-        """Calculate and assign reinforcement armies for a player."""
+
+    def calculate_income(self, player: Player):
+        """Returns total_armies, continent_bonuses given a player."""
         # Base reinforcement: territories / 3 (minimum 3)
         base_armies = max(3, len(player.territories) // 3)
-        
+                
         # Continent bonuses
         continent_bonuses = self.territory_manager.get_player_continent_bonuses(player.player_id)
         bonus_armies = sum(continent_bonuses.values())
         
         total_armies = base_armies + bonus_armies
+
+        return total_armies, continent_bonuses
+    
+    def _calculate_reinforcements(self, player: Player) -> None:
+        """Calculate and assign reinforcement armies for a player."""
+        
+        total_armies, continent_bonuses = self.calculate_income(player)
         player.army_count += total_armies
         
         bonus_str = ""
