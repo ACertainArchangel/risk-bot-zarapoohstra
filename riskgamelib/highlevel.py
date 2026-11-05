@@ -331,15 +331,15 @@ class HighLevelGame:
         us_border_troops = 0
         them_border_troops = 0
         counted_troops_in = []
-        worst_loss_prob = 1
-        best_win_prob = 0
+        worst_loss_prob_def = 0
+        best_win_prob_atk = 0
         for t in players_territories:
             adjacent_territories = [tm.get_territory(name) for name in t.adjacent_territories]
             for adj in adjacent_territories:
                 if adj not in players_territories:
                     border_sa += 1
                     ratios_us_them.append(t.army_count/adj.army_count)
-                    worst_loss_prob = min(worst_loss_prob, BattleOdds.win_probability(max(round(adj.army_count), 1), max(1, round(t.army_count)))) # HACK: This is a temporary approximation of the true expected value of win probability. This needs to be fixed.
+                    worst_loss_prob = max(worst_loss_prob, BattleOdds.win_probability(max(round(adj.army_count), 1), max(1, round(t.army_count)))) # HACK: This is a temporary approximation of the true expected value of win probability. This needs to be fixed.
                     best_win_prob = max(best_win_prob, BattleOdds.win_probability(max(1, round(t.army_count)), max(1, round(adj.army_count)))) # HACK: We need a property that retains the same wipeout probability as before fractional troops were attained. We can use a ".last_whole_troop_count". Often the rounded val is the exact same as the last whole troop count is the same so this is fine for now.
 
                     if adj not in counted_troops_in:
@@ -370,10 +370,11 @@ class HighLevelGame:
         features["army_share"] = my_armies / sum(t.army_count for t in tm.get_all_territories())
 
         own_territories = tm.get_territories_by_owner(p.player_id)
+        own_names = {t.name for t in own_territories}
 
-        front_line_territories = {t.name for t in own_territories if any(n not in own_territories for n in t.adjacent_territories)} # Set comprehentions!
-        second_line_territories = {t.name for t in own_territories if (not any(n not in own_territories for n in t.adjacent_territories)) and any(n in front_line_territories for n in t.adjacent_territories)}
-        interior_territories = {t.name for t in own_territories if (not any(n not in own_territories for n in t.adjacent_territories))}
+        front_line_territories = {t.name for t in own_territories if any(n not in own_names for n in t.adjacent_territories)} # Set comprehentions!
+        second_line_territories = {t.name for t in own_territories if (not any(n not in own_names for n in t.adjacent_territories)) and any(n in front_line_territories for n in t.adjacent_territories)}
+        interior_territories = {t.name for t in own_territories if t.name not in front_line_territories}
 
         front_line_territories = [tm.get_territory(n) for n in front_line_territories]
         second_line_territories = [tm.get_territory(n) for n in second_line_territories]
@@ -383,22 +384,22 @@ class HighLevelGame:
         second_line_armies = sum(t.army_count for t in second_line_territories)
         interior_armies = sum(t.army_count for t in interior_territories)
 
-        features["interior_army_fraction"] = interior_armies/my_armies
+        features["interior_army_fraction"] = interior_armies/my_armies if my_armies else 0
 
         second_to_front_ratios = []
 
         for t in front_line_territories:
             for adj in second_line_territories:
-                if adj in t.adjacent_territories:
+                if adj.name in t.adjacent_territories:
                     second_to_front_ratios.append(adj.army_count/t.army_count)
 
         features["second_line_ratio_average"] = sum(second_to_front_ratios)/len(second_to_front_ratios) if second_to_front_ratios else 0
 
-        features["second_line_ratio_totals"] = second_line_armies/front_line_armies
+        features["second_line_ratio_totals"] = second_line_armies/front_line_armies if front_line_armies else 0
 
 
-        features["worst_front_line_defense_lose_prob"] = worst_loss_prob
-        features["best_front_line_attack_win_prob"] = best_win_prob
+        features["worst_front_line_defense_lose_prob"] = worst_loss_prob_def
+        features["best_front_line_attack_win_prob"] = best_win_prob_atk
 
 
         # Worst route E -> F -> S: an adjacent enemy stack E conquers front territory F, moves in all but
