@@ -14,6 +14,8 @@ import numpy as np
 
 from .data import TERRITORY_DATA
 
+from possible_moves import get_possible_moves
+
 __all__ = ["HighLevelGame", "PlayerHighLevel", "GamePhase", "best_trade_plan"]
 
 _CARD_TYPES = ("Infantry", "Cavalry", "Artillery", "Wild")
@@ -251,6 +253,14 @@ Content:
 
     def get_game_state(self):
         return self.game.game # As in the object behind our wrapper. GameState not HighLevelGame.
+
+    # Useful
+
+    def get_possible_moves(self, fortify_topk_origin=5, fortify_bottomk_dest=5, fortify_troop_steps=10):
+        if not self.is_my_turn():
+            return None
+        else:
+            return get_possible_moves(self, fortify_topk_origin, fortify_bottomk_dest, fortify_troop_steps)
 
 
 class HighLevelGame:

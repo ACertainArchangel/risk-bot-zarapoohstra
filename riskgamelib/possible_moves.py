@@ -1,4 +1,4 @@
-from riskgamelib import GamePhase
+from . import GamePhase
 import itertools
 import numpy as np
 
