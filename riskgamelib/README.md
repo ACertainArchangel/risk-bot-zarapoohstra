@@ -8,7 +8,7 @@ pip install -e riskgamelib
 
 ## Examples
 
-### Create a game, finish setup, play a turn as first player, print features (what more could you possibly want to do)
+### Create a game, finish setup, play a turn as first player, print features, get dry run combat probabilities on the first combat (what more could you possibly want to do)
 
 ```python
 from riskgamelib.highlevel import *
@@ -18,6 +18,8 @@ import random as rand
 game = HighLevelGame(4)
 
 players = game.players
+
+print(game.current_player.name)
 
 print("\nBefore Setup:\n")
 pp(players[0].get_game_features())
@@ -32,6 +34,7 @@ pp(players[0].get_game_features())
 
 player = game.current_player
 
+has_printed_an_expectation = False
 while game.current_player==player:
     if game.game_phase!=GamePhase.ATTACK:
         possible_moves = tuple(player.get_possible_moves())
@@ -46,6 +49,15 @@ while game.current_player==player:
                 move = rand.choice(possible_moves)
                 move_lambda = player.move_to_func(move)
                 print(game.game_phase, move)
+
+                if not has_printed_an_expectation:
+                    print("\nProbabilities before first attack:\n")
+                    move_lambda_dry = player.move_to_func(move, dry_run=True)
+                    for obj in move_lambda_dry():
+                        pp(obj)
+                        print()
+                    has_printed_an_expectation=True
+
                 move_lambda()
             else:
                 assert player.end_phase(specific_phase=GamePhase.ATTACK)
@@ -54,5 +66,7 @@ while game.current_player==player:
 
 print("\nAfter First Turn:\n")
 pp(players[0].get_game_features())
+
+print(game.current_player.name)
 
 ```
