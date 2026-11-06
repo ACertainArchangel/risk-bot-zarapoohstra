@@ -8,8 +8,9 @@ from typing import Dict, Iterable, Optional, Tuple
 
 from .map_shapes import VIEWBOX, TERRITORY_SHAPES, SEA_LANES, CONTINENT_LABELS
 
-# Same palette as the ai-at-risk dashboard, assigned in player creation order
-PLAYER_COLORS = ["#3498db", "#e74c3c", "#27ae60", "#f39c12", "#9b59b6", "#1abc9c"]
+# The core's color names, drawn with the ai-at-risk dashboard palette
+PLAYER_COLORS = {"Blue": "#3498db", "Red": "#e74c3c", "Green": "#27ae60",
+                 "Orange": "#f39c12", "Purple": "#9b59b6", "Teal": "#1abc9c"}
 UNOWNED = "#bdc3c7"
 HEAT_LOW, HEAT_HIGH = "#fff7ec", "#b30000"
 GAIN, LOSS = "#1e8449", "#c0392b"
@@ -23,7 +24,7 @@ def _mix(a: str, b: str, t: float) -> str:
 
 
 def player_colors(core) -> Dict[str, str]:
-    return {pid: PLAYER_COLORS[i % len(PLAYER_COLORS)] for i, pid in enumerate(core.players)}
+    return {pid: PLAYER_COLORS.get(p.color, UNOWNED) for pid, p in core.players.items()}
 
 
 def _arrow(x1, y1, x2, y2):
@@ -201,11 +202,14 @@ _HOVER_JS = """
 
 
 # Clicking a territory tells the page around the iframe which one: window.addEventListener("message", e => e.data.territory)
+# Clicking the sea instead posts {deselect: true}
 _CLICK_JS = """
 <style>.risk-map .territory { cursor: pointer; }</style>
 <script>
-document.querySelectorAll(".risk-map .territory").forEach(path =>
-  path.addEventListener("click", () => parent.postMessage({territory: path.dataset.name}, "*")));
+document.querySelector(".risk-map").addEventListener("click", event => {
+  const territory = event.target.closest(".territory");
+  parent.postMessage(territory ? {territory: territory.dataset.name} : {deselect: true}, "*");
+});
 </script>
 """
 

@@ -10,6 +10,8 @@ Another fix: logs should be noped out when we deepcopy a game for dry runs so it
 
 Realising reinforce doesn't inforce a topological connection between origin and destination territories!!!!!
 
+Missing features: best probability to win per continent/worst probability to lose per continent (replaces the current global best/worst).
+
 ## What this is
 
 Will put more stuff here later.

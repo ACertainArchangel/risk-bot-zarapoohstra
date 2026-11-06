@@ -50,7 +50,7 @@ class GameState:
         
         # Available player colors
         self.available_colors = [
-            "Red", "Blue", "Green", "Yellow", "Black", "Orange"
+            "Blue", "Red", "Green", "Orange", "Purple", "Teal"  # names render.py knows how to draw
         ]
         random.shuffle(self.available_colors)
     
@@ -432,7 +432,9 @@ class GameState:
             return False, "Must move at least 1 army"
         
         if from_terr.army_count <= army_count:
-            return False, "Must leave at least 1 army in the source territory"
+            if from_terr.army_count == 1:
+                return False, f"{from_territory} has only 1 army, which has to stay"
+            return False, f"You can only move {from_terr.army_count - 1} from {from_territory} (1 army has to stay)"
         
         # For simplicity, allow fortification between any owned territories
         # In classic Risk, they must be connected, but this is more flexible

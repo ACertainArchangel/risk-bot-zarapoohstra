@@ -8,7 +8,13 @@
   body { margin: 0; padding: 16px; background: #f4f6f8; color: #1d2733; font: 15px/1.45 system-ui, sans-serif; }
   .layout { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; max-width: 1500px; margin: 0 auto; }
   iframe { flex: 3 1 600px; min-width: 0; aspect-ratio: 580 / 387; border: 0; border-radius: 10px; background: #e3f2fd; }
-  .panel { flex: 1 1 260px; background: #fff; border-radius: 10px; padding: 14px 16px; box-shadow: 0 1px 3px #0002; }
+  .side { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .panel { background: #fff; border-radius: 10px; padding: 14px 16px; box-shadow: 0 1px 3px #0002; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  .toggle { display: flex; gap: 6px; align-items: center; margin-top: 10px; color: #4a5867; cursor: pointer; }
+  .log { max-height: 340px; overflow-y: auto; font-size: 13px; }
+  .log div { padding: 2px 0; border-bottom: 1px solid #eef2f5; }
+  .log div.turn { font-weight: 700; padding-top: 8px; }
   h1 { font-size: 18px; margin: 0 0 2px; }
   .status { color: #4a5867; }
   .hint { margin: 12px 0 8px; font-weight: 600; }
@@ -19,18 +25,27 @@
   .message { min-height: 1.4em; padding: 8px 10px; border-radius: 6px; background: #eef2f5; }
   .message.error { background: #fdecea; color: #a12a1f; }
   .cards { margin-top: 10px; color: #4a5867; }
+  .toggle.dev { color: #a12a1f; font-weight: 700; margin-top: 4px; }
 </style>
 </head>
 <body>
 <div class="layout">
   <iframe id="map" title="Board"></iframe>
-  <div class="panel">
-    <h1 id="title">Risk</h1>
-    <div class="status" id="status">Connecting…</div>
-    <div class="hint" id="hint"></div>
-    <div class="controls" id="controls"></div>
-    <div class="message" id="message"></div>
-    <div class="cards" id="cards"></div>
+  <div class="side">
+    <div class="panel">
+      <h1 id="title">Risk</h1>
+      <div class="status" id="status">Connecting…</div>
+      <div class="hint" id="hint"></div>
+      <div class="controls" id="controls"></div>
+      <div class="message" id="message"></div>
+      <div class="cards" id="cards"></div>
+      <label class="toggle"><input type="checkbox" id="tooltips" checked> Show tooltips on the map</label>
+      <label class="toggle dev"><input type="checkbox" id="reveal"> DEVELOPERS ONLY! No cheating! See other players' cards</label>
+    </div>
+    <div class="panel">
+      <h2>Move log</h2>
+      <div class="log" id="log"></div>
+    </div>
   </div>
 </div>
 
@@ -40,6 +55,8 @@ let lastMap = null;     // only reload the iframe when the map actually changed
 let source = null;      // first territory clicked in attack / fortify
 let lastAttack = null;  // [from, to], so "Attack again" can repeat it
 let controlsKey = "";   // the buttons are only rebuilt when this changes, so numbers you type survive polling
+let lastLog = "";       // only redraw the log when it changed
+let lastPhase = "";     // selection is cleared whenever the phase or turn changes
 
 const $ = id => document.getElementById(id);
 
@@ -47,7 +64,8 @@ const $ = id => document.getElementById(id);
 
 async function poll() {
   try {
-    state = await (await fetch("/state")).json();
+    const query = `hover=${$("tooltips").checked ? 1 : 0}&reveal=${$("reveal").checked ? 1 : 0}`;
+    state = await (await fetch(`/state?${query}`)).json();
   } catch {
     $("status").textContent = "Lost connection to the game (is the Python script still running?)";
     return;
@@ -69,15 +87,35 @@ async function send(action) {
   await poll();
 }
 
+// Remember the tooltip choice in this browser (storage can be blocked, so it's optional)
+try { $("tooltips").checked = localStorage.getItem("tooltips") !== "off"; } catch {}
+$("tooltips").addEventListener("change", () => {
+  try { localStorage.setItem("tooltips", $("tooltips").checked ? "on" : "off"); } catch {}
+  poll();  // the server renders the map with or without tooltips
+});
+$("reveal").addEventListener("change", poll);
+
 setInterval(poll, 500);
 poll();
 
 // ---- Clicks on the map ----
-// The map lives in an iframe; render_html(clickable=True) makes it post {territory: name} up to this page.
+// The map lives in an iframe; render_html(clickable=True) makes it post {territory: name} up to this page,
+// or {deselect: true} when you click the sea.
 
 window.addEventListener("message", event => {
-  if (event.data && event.data.territory) onTerritory(event.data.territory);
+  if (!event.data) return;
+  if (event.data.territory) onTerritory(event.data.territory);
+  if (event.data.deselect) deselect();
 });
+
+// Clicking the page background (not a panel) also clears the selection
+document.addEventListener("click", event => {
+  if (!event.target.closest(".panel")) deselect();
+});
+
+function deselect() {
+  if (source) { source = null; render(); }
+}
 
 function onTerritory(name) {
   if (!state || !state.my_turn) return showMessage("It's not your turn", true);
@@ -88,7 +126,7 @@ function onTerritory(name) {
     case "REINFORCEMENT":
       return send({type: "place", territory: name, count: Number($("count").value)});
     case "ATTACK":
-      if (mine) { source = name; return render(); }
+      if (mine) { source = source === name ? null : name; return render(); }
       if (!source) return showMessage("First click one of your territories to attack from", true);
       lastAttack = [source, name];
       return send({type: "attack", from: source, to: name});
@@ -101,6 +139,21 @@ function onTerritory(name) {
 
 // ---- Drawing the panel ----
 
+function renderLog(lines) {
+  const joined = lines.join("\n");
+  if (joined === lastLog) return;
+  lastLog = joined;
+  const box = $("log");
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;  // don't yank you down if you scrolled up
+  box.replaceChildren(...lines.map(line => {
+    const div = document.createElement("div");
+    div.textContent = line;
+    if (line.startsWith("Turn ")) div.className = "turn";
+    return div;
+  }));
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
 function showMessage(text, isError) {
   $("message").textContent = text || "";
   $("message").className = "message" + (isError ? " error" : "");
@@ -110,10 +163,20 @@ function render() {
   const s = state;
   $("title").textContent = `Risk: you are ${s.me}`;
   $("status").textContent = `Turn ${s.turn} · ${s.phase.replace("_", " ").toLowerCase()} · ${s.current} to move`;
-  $("cards").textContent = s.cards.length ? `Cards: ${s.cards.join(", ")}` : "No cards";
+  if (s.all_cards) {
+    $("cards").textContent = s.all_cards.map(p => `${p.name}: ${p.cards.join(", ") || "no cards"}`).join("\n");
+    $("cards").style.whiteSpace = "pre-line";
+  } else {
+    $("cards").textContent = s.cards.length ? `Cards: ${s.cards.join(", ")}` : "No cards";
+  }
+  renderLog(s.log);
 
-  if (!s.my_turn || !["ATTACK", "FORTIFY"].includes(s.phase)) source = null;
-  const key = JSON.stringify([s.phase, s.my_turn, s.armies_to_place, s.move_in, source, lastAttack, s.winner]);
+  const phase = `${s.turn} ${s.phase} ${s.my_turn}`;
+  if (phase !== lastPhase) { source = null; lastPhase = phase; }
+  if (source && !s.my_territories.includes(source)) source = null;
+  // Only offer "Attack again" while the target is still an enemy and the source can still attack
+  const canRepeat = lastAttack && lastAttack[0] === source && !s.my_territories.includes(lastAttack[1]) && s.armies[source] >= 2;
+  const key = JSON.stringify([s.phase, s.my_turn, s.armies_to_place, s.move_in, source, canRepeat, source && s.armies[source], s.winner]);
   if (key === controlsKey) return;
   controlsKey = key;
 
@@ -131,7 +194,7 @@ function render() {
   } else if (s.phase === "ATTACK") {
     hint = source ? `Attacking from ${source}: click an enemy neighbour to roll`
                   : "Click your territory to attack from (needs 2+ armies)";
-    if (lastAttack && lastAttack[0] === source)
+    if (canRepeat)
       controls += `<button onclick="send({type: 'attack', from: lastAttack[0], to: lastAttack[1]})">Attack ${lastAttack[1]} again</button>`;
     controls += `<button class="secondary" onclick="send({type: 'end_phase'})">Stop attacking</button>`;
   } else if (s.phase === "MOVE_IN") {
@@ -140,9 +203,10 @@ function render() {
     controls = `<input id="count" type="number" min="${m.min}" max="${m.max}" value="${m.max}">
                 <button onclick="send({type: 'move_in', armies: Number($('count').value)})">Move in</button>`;
   } else if (s.phase === "FORTIFY") {
-    hint = source ? `Moving armies from ${source}: pick how many, then click where to`
+    const movable = source ? s.armies[source] - 1 : 0;
+    hint = source ? `Moving armies from ${source} (up to ${movable}): pick how many, then click where to`
                   : "Click a territory to move armies from, or end your turn";
-    controls = `<label>Armies <input id="count" type="number" min="1" value="1"></label>
+    controls = `<label>Armies <input id="count" type="number" min="1" ${source ? `max="${movable}"` : ""} value="1"></label>
                 <button class="secondary" onclick="send({type: 'end_phase'})">End turn</button>`;
   }
   $("hint").textContent = hint;

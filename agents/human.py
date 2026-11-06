@@ -5,14 +5,17 @@ Actions are queued and run by loop() on the main loop's thread, so only the main
 """
 import json
 import queue
+import re
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from riskgamelib.highlevel import GamePhase, PlayerHighLevel
 
 PAGE = Path(__file__).with_name("human_ui.html")
+CARD_DRAW = re.compile(r"(.+) receives a (\w+) card$")
 
 
 class HumanAgent:
@@ -36,10 +39,14 @@ class HumanAgent:
                 self.wfile.write(data)
 
             def do_GET(self):
-                if self.path == "/":
+                url = urlparse(self.path)
+                if url.path == "/":
                     self._send(PAGE.read_bytes(), "text/html; charset=utf-8")
-                elif self.path == "/state":
-                    self._send(json.dumps(agent.state()))
+                elif url.path == "/state":
+                    query = parse_qs(url.query)
+                    hover = query.get("hover", ["1"])[0] != "0"
+                    reveal = query.get("reveal", ["0"])[0] == "1"
+                    self._send(json.dumps(agent.state(hover=hover, reveal=reveal)))
                 else:
                     self._send("not found", "text/plain", 404)
 
@@ -104,13 +111,25 @@ class HumanAgent:
             return False, f"Can't {kind.replace('_', ' ')} during {self.game.game_phase.name.lower().replace('_', ' ')}"
         return bool(result[0]), str(result[1])
 
-    def state(self) -> dict:
-        """Everything the page needs. Called from the server thread, so it only reads the game."""
+    def log(self, limit: int = 200, reveal: bool = False) -> list:
+        """Recent game log lines without timestamps, hiding which card other players drew unless reveal."""
+        lines = []
+        for line in self.game.game_log[-limit:]:
+            line = " · ".join(part.strip() for part in line.split("] ", 1)[-1].strip().splitlines())  # battles are multi-line
+            drew = CARD_DRAW.match(line)
+            if drew and drew.group(1) != self.player.name and not reveal:
+                line = f"{drew.group(1)} receives a card"
+            lines.append(line)
+        return lines
+
+    def state(self, hover: bool = True, reveal: bool = False) -> dict:
+        """Everything the page needs. Called from the server thread, so it only reads the game.
+        reveal adds every player's cards (the page's developer checkbox)."""
         g, p = self.game, self.player
         html = None
         for _ in range(3):  # the main loop may be halfway through a move on the other thread; just try again
             try:
-                html = g.render_html(map_only=True, show_last_move=True, hover=True, clickable=True)
+                html = g.render_html(map_only=True, show_last_move=True, hover=hover, clickable=True)
                 break
             except Exception:
                 pass
@@ -126,7 +145,10 @@ class HumanAgent:
             "armies_to_place": p.army_count,
             "cards": list(p.cards),
             "my_territories": list(p.territories),
+            "armies": {name: t.army_count for name, t in g.territory_manager.territories.items()},
             "move_in": {k: pending[k] for k in ("from", "to", "min", "max")} if pending else None,
             "winner": winner,
             "message": self.message,
+            "log": self.log(reveal=reveal),
+            "all_cards": [{"name": pl.name, "cards": list(pl.cards)} for pl in g.players] if reveal else None,
         }
