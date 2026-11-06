@@ -14,7 +14,7 @@ import numpy as np
 
 from .data import TERRITORY_DATA
 
-from possible_moves import get_possible_moves
+from .possible_moves import get_possible_moves
 
 __all__ = ["HighLevelGame", "PlayerHighLevel", "GamePhase", "best_trade_plan"]
 
