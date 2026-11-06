@@ -155,9 +155,10 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
 
         return return_val
 
-    def end_phase(self, dry_run: bool = False, return_features: bool = True):
+    def end_phase(self, dry_run: bool = False, return_features: bool = True, specific_phase = None):
         """The "stop" action: reinforcement -> attack, attack -> fortify, fortify -> end of turn."""
-        if not self.is_my_turn():
+
+        if not self.is_my_turn() or (specific_phase and self.game.game_phase!=specific_phase):
             return None
         if dry_run:
             return self._dry_run("end_phase", return_features=return_features)
@@ -268,6 +269,26 @@ Content:
             return None
         else:
             return get_possible_moves(self, fortify_topk_origin, fortify_bottomk_dest, fortify_troop_steps)
+
+    def move_to_func(self, move, phase=None):
+
+        if phase is None:
+            phase = self.game.game_phase
+
+        if phase==GamePhase.GAME_OVER:
+            raise ValueError("OH NOES!!1! Y U CONVERTIN MOVES IF TEH GAME IZ OVAR, HUH??/??!1!! Y U DOIN THE MOVE CONVERSIONZ?!?!?!?!!?!? 😾")
+        elif phase==GamePhase.ATTACK:
+            return lambda: self.attack(*move)
+        elif phase==GamePhase.REINFORCEMENT:
+            return lambda: self.place_armies(move, 1)
+        elif phase==GamePhase.SETUP:
+            return lambda: self.place_armies(move, 1)
+        elif phase==GamePhase.MOVE_IN:
+            return lambda: self.move_in(move)
+        elif phase==GamePhase.FORTIFY:
+            return lambda: self.fortify(*move)
+        else:
+            raise ValueError("Huh? I expected ATTACK, REINFORCEMENT, SETUP, MOVE_IN, or FORTIFY for `phase`. Bruthuh eeeeeh. What's that bruthuh?")
 
 
 class HighLevelGame:

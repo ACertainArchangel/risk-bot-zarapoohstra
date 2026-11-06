@@ -17,11 +17,11 @@ def get_possible_moves(player, fortify_topk_origin=5, fortify_bottomk_dest=5, fo
                         moves.add((t.name, adj))
         return moves
     elif player.game.game_phase == GamePhase.REINFORCEMENT or player.game.game_phase == GamePhase.SETUP:
-        return set(player.territories) # All of these at 1 so it's incrimental.
+        return {t for t in player.territories} # All of these at 1 so it's incrimental.
 
     elif player.game.game_phase == GamePhase.MOVE_IN:
         # List of possible move-in values
-        return {i for i in range(player.pending_move_in['min'], player.game.pending_move_in['max']+1)}
+        return {i for i in range(player.game.pending_move_in['min'], player.game.pending_move_in['max']+1)}
     elif player.game.game_phase == GamePhase.FORTIFY:
         terrirories = player.territories
         tm = player.game.game.territory_manager
@@ -36,11 +36,11 @@ def get_possible_moves(player, fortify_topk_origin=5, fortify_bottomk_dest=5, fo
         second_line_territories = set()
         for t in territory_objects:
             for adj in t.adjacent_territories:
-                if (adj in [ter.name for ter in front_line_territories]) and (t not in front_line_territories):
+                if (adj in [ter for ter in front_line_territories]) and (t not in [ter for ter in front_line_territories]):
                     second_line_territories.add(t.name)
                     continue
 
-        front_line_territories = {t.name for t in front_line_territories}
+        front_line_territories = {t for t in front_line_territories}
 
         sorted_turfs = sorted(territory_objects, key=lambda x: x.army_count, reverse=True)
 
@@ -54,12 +54,14 @@ def get_possible_moves(player, fortify_topk_origin=5, fortify_bottomk_dest=5, fo
 
         combinations = {path for path in combinations if (path[0]!=path[1]) and tm.get_territory(path[0]).army_count>=2}
 
-        for combination in combinations:
-            steps = set(map(round, list(np.linspace(1, tm.get_territory(combination[0]).army_count-1, fortify_troop_steps))))
-            combination = set(itertools.product((combination,), steps))
-            combination = {path + (step,) for path, step in combination}
+        moves = set()
 
-        return combinations
+        for origin, destination in combinations:
+            steps = set(map(round, np.linspace(1, tm.get_territory(origin).army_count - 1, fortify_troop_steps)))
+            moves.update((origin, destination, step) for step in steps)
+
+        return moves
 
     else:
         raise ValueError("Expected game phases: SETUP, ATTACK, REINFORCEMENT, MOVE_IN, FORTIFY, GAME_OVER")
+

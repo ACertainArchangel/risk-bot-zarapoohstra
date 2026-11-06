@@ -10,17 +10,34 @@ print("\nBefore Setup:\n")
 pp(players[0].get_game_features())
 
 while game.game_phase==GamePhase.SETUP:
-    if (player:=game.current_player).army_count>0:
-        controled_territories = player.territories
-        rand_terriroty = rand.choice(controled_territories)
-        player.place_armies(rand_terriroty, 1)
+    player = game.current_player
+    possible_placements = player.get_possible_moves()
+    player.place_armies(rand.choice(tuple(possible_placements)), 1)
 
 print("\nAfter Setup:\n")
 pp(players[0].get_game_features())
 
 player = game.current_player
 
-pp(player.get_possible_moves())
+while game.current_player==player:
+    if game.game_phase!=GamePhase.ATTACK:
+        possible_moves = tuple(player.get_possible_moves())
+        move = rand.choice(possible_moves)
+        move_lambda = player.move_to_func(move)
+        print(game.game_phase, move)
+        move_lambda()
+    else:
+        try:
+            if rand.randint(1, 10)!=10:
+                possible_moves = tuple(player.get_possible_moves())
+                move = rand.choice(possible_moves)
+                move_lambda = player.move_to_func(move)
+                print(game.game_phase, move)
+                move_lambda()
+            else:
+                assert player.end_phase(specific_phase=GamePhase.ATTACK)
+        except:
+            assert player.end_phase(specific_phase=GamePhase.ATTACK)
 
 print("\nAfter First Turn:\n")
 pp(players[0].get_game_features())
