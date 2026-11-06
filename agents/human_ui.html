@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play Risk</title>
+<style>
+  body { margin: 0; padding: 16px; background: #f4f6f8; color: #1d2733; font: 15px/1.45 system-ui, sans-serif; }
+  .layout { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; max-width: 1500px; margin: 0 auto; }
+  iframe { flex: 3 1 600px; min-width: 0; aspect-ratio: 580 / 387; border: 0; border-radius: 10px; background: #e3f2fd; }
+  .panel { flex: 1 1 260px; background: #fff; border-radius: 10px; padding: 14px 16px; box-shadow: 0 1px 3px #0002; }
+  h1 { font-size: 18px; margin: 0 0 2px; }
+  .status { color: #4a5867; }
+  .hint { margin: 12px 0 8px; font-weight: 600; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #2c3e50; background: #2c3e50; color: #fff; cursor: pointer; }
+  button.secondary { background: #fff; color: #2c3e50; }
+  input[type=number] { width: 70px; font: inherit; padding: 4px 6px; }
+  .message { min-height: 1.4em; padding: 8px 10px; border-radius: 6px; background: #eef2f5; }
+  .message.error { background: #fdecea; color: #a12a1f; }
+  .cards { margin-top: 10px; color: #4a5867; }
+</style>
+</head>
+<body>
+<div class="layout">
+  <iframe id="map" title="Board"></iframe>
+  <div class="panel">
+    <h1 id="title">Risk</h1>
+    <div class="status" id="status">Connecting…</div>
+    <div class="hint" id="hint"></div>
+    <div class="controls" id="controls"></div>
+    <div class="message" id="message"></div>
+    <div class="cards" id="cards"></div>
+  </div>
+</div>
+
+<script>
+let state = null;       // latest answer from GET /state
+let lastMap = null;     // only reload the iframe when the map actually changed
+let source = null;      // first territory clicked in attack / fortify
+let lastAttack = null;  // [from, to], so "Attack again" can repeat it
+let controlsKey = "";   // the buttons are only rebuilt when this changes, so numbers you type survive polling
+
+const $ = id => document.getElementById(id);
+
+// ---- Talking to Python ----
+
+async function poll() {
+  try {
+    state = await (await fetch("/state")).json();
+  } catch {
+    $("status").textContent = "Lost connection to the game (is the Python script still running?)";
+    return;
+  }
+  if (state.map && state.map !== lastMap) {
+    $("map").srcdoc = state.map;
+    lastMap = state.map;
+  }
+  render();
+}
+
+async function send(action) {
+  const result = await (await fetch("/action", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(action),
+  })).json();
+  showMessage(result.message, !result.ok);
+  await poll();
+}
+
+setInterval(poll, 500);
+poll();
+
+// ---- Clicks on the map ----
+// The map lives in an iframe; render_html(clickable=True) makes it post {territory: name} up to this page.
+
+window.addEventListener("message", event => {
+  if (event.data && event.data.territory) onTerritory(event.data.territory);
+});
+
+function onTerritory(name) {
+  if (!state || !state.my_turn) return showMessage("It's not your turn", true);
+  const mine = state.my_territories.includes(name);
+  switch (state.phase) {
+    case "SETUP":
+      return send({type: "place", territory: name, count: 1});
+    case "REINFORCEMENT":
+      return send({type: "place", territory: name, count: Number($("count").value)});
+    case "ATTACK":
+      if (mine) { source = name; return render(); }
+      if (!source) return showMessage("First click one of your territories to attack from", true);
+      lastAttack = [source, name];
+      return send({type: "attack", from: source, to: name});
+    case "FORTIFY":
+      if (!mine) return showMessage("Fortify moves armies between your own territories", true);
+      if (!source || source === name) { source = source === name ? null : name; return render(); }
+      return send({type: "fortify", from: source, to: name, armies: Number($("count").value)});
+  }
+}
+
+// ---- Drawing the panel ----
+
+function showMessage(text, isError) {
+  $("message").textContent = text || "";
+  $("message").className = "message" + (isError ? " error" : "");
+}
+
+function render() {
+  const s = state;
+  $("title").textContent = `Risk: you are ${s.me}`;
+  $("status").textContent = `Turn ${s.turn} · ${s.phase.replace("_", " ").toLowerCase()} · ${s.current} to move`;
+  $("cards").textContent = s.cards.length ? `Cards: ${s.cards.join(", ")}` : "No cards";
+
+  if (!s.my_turn || !["ATTACK", "FORTIFY"].includes(s.phase)) source = null;
+  const key = JSON.stringify([s.phase, s.my_turn, s.armies_to_place, s.move_in, source, lastAttack, s.winner]);
+  if (key === controlsKey) return;
+  controlsKey = key;
+
+  let hint = "", controls = "";
+  if (s.winner) {
+    hint = `Game over: ${s.winner} wins`;
+  } else if (!s.my_turn) {
+    hint = `Waiting for ${s.current}…`;
+  } else if (s.phase === "SETUP") {
+    hint = `Click one of your territories to place an army (${s.armies_to_place} left)`;
+  } else if (s.phase === "REINFORCEMENT") {
+    hint = `Place ${s.armies_to_place} armies: pick how many, then click your territory`;
+    controls = `<label>Armies <input id="count" type="number" min="1" max="${s.armies_to_place}" value="${s.armies_to_place}"></label>`;
+    if (s.cards.length >= 3) controls += `<button class="secondary" onclick="send({type: 'trade'})">Trade cards</button>`;
+  } else if (s.phase === "ATTACK") {
+    hint = source ? `Attacking from ${source}: click an enemy neighbour to roll`
+                  : "Click your territory to attack from (needs 2+ armies)";
+    if (lastAttack && lastAttack[0] === source)
+      controls += `<button onclick="send({type: 'attack', from: lastAttack[0], to: lastAttack[1]})">Attack ${lastAttack[1]} again</button>`;
+    controls += `<button class="secondary" onclick="send({type: 'end_phase'})">Stop attacking</button>`;
+  } else if (s.phase === "MOVE_IN") {
+    const m = s.move_in;
+    hint = `Move ${m.min}–${m.max} armies from ${m.from} into ${m.to}`;
+    controls = `<input id="count" type="number" min="${m.min}" max="${m.max}" value="${m.max}">
+                <button onclick="send({type: 'move_in', armies: Number($('count').value)})">Move in</button>`;
+  } else if (s.phase === "FORTIFY") {
+    hint = source ? `Moving armies from ${source}: pick how many, then click where to`
+                  : "Click a territory to move armies from, or end your turn";
+    controls = `<label>Armies <input id="count" type="number" min="1" value="1"></label>
+                <button class="secondary" onclick="send({type: 'end_phase'})">End turn</button>`;
+  }
+  $("hint").textContent = hint;
+  $("controls").innerHTML = controls;
+}
+</script>
+</body>
+</html>

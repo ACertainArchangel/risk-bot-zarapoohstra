@@ -553,11 +553,11 @@ class GameHighLevel:
         return self.game.territory_manager.to_dict()
     def render_html(self, path: Optional[str] = None, highlight=(), annotations: Optional[Dict[str, str]] = None,
                     heat: Optional[Dict[str, float]] = None, title: Optional[str] = None,
-                    show_last_move: bool = False, hover: bool = False, map_only: bool = False) -> str:
+                    show_last_move: bool = False, hover: bool = False, map_only: bool = False, clickable: bool = False) -> str:
         """Self-contained HTML page of the board (see render.render_html for the overlays). Also written to path if given."""
         from .render import render_html  # Lazy so rendering stays optional
         html = render_html(self, highlight=highlight, annotations=annotations, heat=heat, title=title,
-                           show_last_move=show_last_move, hover=hover, map_only=map_only)
+                           show_last_move=show_last_move, hover=hover, map_only=map_only, clickable=clickable)
         if path:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(html)

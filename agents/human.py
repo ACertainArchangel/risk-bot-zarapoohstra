@@ -1,0 +1,132 @@
+"""A human player in the browser. HumanAgent(player).loop() blocks until that player's turn is over.
+
+The page (human_ui.html) polls GET /state for the map and sends clicks/buttons to POST /action.
+Actions are queued and run by loop() on the main loop's thread, so only the main loop ever changes the game.
+"""
+import json
+import queue
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from riskgamelib.highlevel import GamePhase, PlayerHighLevel
+
+PAGE = Path(__file__).with_name("human_ui.html")
+
+
+class HumanAgent:
+    def __init__(self, player: PlayerHighLevel, port: int = 8000, open_browser: bool = True):
+        self.player = player
+        self.game = player.game
+        self.actions = queue.Queue()  # (action dict, reply queue) from the page
+        self.message = ""
+        agent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):  # keep the terminal quiet
+                pass
+
+            def _send(self, body, content_type="application/json", status=200):
+                data = body if isinstance(body, bytes) else body.encode()
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path == "/":
+                    self._send(PAGE.read_bytes(), "text/html; charset=utf-8")
+                elif self.path == "/state":
+                    self._send(json.dumps(agent.state()))
+                else:
+                    self._send("not found", "text/plain", 404)
+
+            def do_POST(self):
+                if self.path != "/action":
+                    return self._send("not found", "text/plain", 404)
+                action = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if not agent.my_turn():
+                    return self._send(json.dumps({"ok": False, "message": "It's not your turn"}))
+                reply = queue.Queue()
+                agent.actions.put((action, reply))
+                try:
+                    ok, message = reply.get(timeout=30)
+                except queue.Empty:
+                    ok, message = False, "The game didn't answer"
+                self._send(json.dumps({"ok": ok, "message": message}))
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{port}/"
+        print(f"{player.name} plays at {self.url}")
+        if open_browser:
+            webbrowser.open_new_tab(self.url)
+
+    def my_turn(self) -> bool:
+        return self.player.is_my_turn() and self.game.game_phase != GamePhase.GAME_OVER
+
+    def loop(self):
+        """Play this player's turn from the browser; returns once the turn (or the game) is over."""
+        while self.my_turn():
+            action, reply = self.actions.get()
+            try:
+                ok, message = self._do(action)
+            except Exception as e:  # bad input from the page shouldn't kill the game
+                ok, message = False, f"{type(e).__name__}: {e}"
+            self.message = message
+            reply.put((ok, message))
+
+    def _do(self, action) -> tuple:
+        p, kind = self.player, action.get("type")
+        if kind == "place":
+            result = p.place_armies(action["territory"], int(action.get("count", 1)))
+        elif kind == "trade":
+            ok, traded = p.trade_cards() or (False, [])
+            return ok, "; ".join(traded) if ok else "No set of cards to trade"
+        elif kind == "attack":
+            result = p.attack(action["from"], action["to"])
+            if result and result[0]:
+                roll = result[2]
+                text = (f"You rolled {roll.attacker_dice}, they rolled {roll.defender_dice}: "
+                        f"you lost {roll.attacker_losses}, they lost {roll.defender_losses}")
+                return True, text + (". Conquered!" if roll.territory_conquered else "")
+        elif kind == "move_in":
+            result = p.move_in(int(action["armies"]))
+        elif kind == "fortify":
+            result = p.fortify(action["from"], action["to"], int(action["armies"]))
+        elif kind == "end_phase":
+            result = p.end_phase()
+        else:
+            return False, f"Unknown action {kind!r}"
+        if result is None:
+            return False, f"Can't {kind.replace('_', ' ')} during {self.game.game_phase.name.lower().replace('_', ' ')}"
+        return bool(result[0]), str(result[1])
+
+    def state(self) -> dict:
+        """Everything the page needs. Called from the server thread, so it only reads the game."""
+        g, p = self.game, self.player
+        html = None
+        for _ in range(3):  # the main loop may be halfway through a move on the other thread; just try again
+            try:
+                html = g.render_html(map_only=True, show_last_move=True, hover=True, clickable=True)
+                break
+            except Exception:
+                pass
+        pending = g.pending_move_in
+        winner = next((pl.name for pl in g.players if not pl.is_eliminated), None) if g.game_phase == GamePhase.GAME_OVER else None
+        return {
+            "map": html,
+            "me": p.name,
+            "current": g.current_player.name,
+            "my_turn": self.my_turn(),
+            "phase": g.game_phase.name,
+            "turn": g.turn_number,
+            "armies_to_place": p.army_count,
+            "cards": list(p.cards),
+            "my_territories": list(p.territories),
+            "move_in": {k: pending[k] for k in ("from", "to", "min", "max")} if pending else None,
+            "winner": winner,
+            "message": self.message,
+        }

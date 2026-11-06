@@ -113,7 +113,7 @@ def render_svg(game, highlight: Iterable[Tuple[str, str]] = (), annotations: Opt
     for name, shape in TERRITORY_SHAPES.items():
         terr = core.territory_manager.get_territory(name)
         fill = (heat_color(heat[name]) if name in heat else UNOWNED) if heat else colors.get(terr.owner, UNOWNED)
-        attrs = ""
+        attrs = f' class="territory" data-name="{escape(name)}"'
         if hover:
             lines = [name, f"Owner: {names.get(terr.owner, 'none')}", f"Armies: {terr.army_count}", f"Continent: {terr.continent}"]
             if heat and name in heat:
@@ -123,7 +123,7 @@ def render_svg(game, highlight: Iterable[Tuple[str, str]] = (), annotations: Opt
             if name in deltas:
                 lines.append(f"Last move: {deltas[name][0]}")
             lines.append("Connects to: " + ", ".join(terr.adjacent_territories))
-            attrs = f' class="territory" data-tip="{escape(chr(10).join(lines))}"'
+            attrs += f' data-tip="{escape(chr(10).join(lines))}"'
         out.append(f'<path d="{shape["path"]}" fill="{fill}"{attrs}/>')
     out.append('</g>')
 
@@ -200,9 +200,19 @@ _HOVER_JS = """
 """
 
 
+# Clicking a territory tells the page around the iframe which one: window.addEventListener("message", e => e.data.territory)
+_CLICK_JS = """
+<style>.risk-map .territory { cursor: pointer; }</style>
+<script>
+document.querySelectorAll(".risk-map .territory").forEach(path =>
+  path.addEventListener("click", () => parent.postMessage({territory: path.dataset.name}, "*")));
+</script>
+"""
+
+
 def render_html(game, highlight: Iterable[Tuple[str, str]] = (), annotations: Optional[Dict[str, str]] = None,
                 heat: Optional[Dict[str, float]] = None, title: Optional[str] = None,
-                show_last_move: bool = False, hover: bool = False, map_only: bool = False) -> str:
+                show_last_move: bool = False, hover: bool = False, map_only: bool = False, clickable: bool = False) -> str:
     """A full HTML page: header (turn, phase, player to move), the map, and a player legend.
 
     highlight:      [(from, to), ...] territory pairs drawn as arrows, e.g. a candidate attack.
@@ -213,6 +223,7 @@ def render_html(game, highlight: Iterable[Tuple[str, str]] = (), annotations: Op
                     and +x / -x next to the counts it changed.
     hover:          tooltip with owner, armies, continent and neighbours (adds a small inline script).
     map_only:       just the map filling the page (no header or legend), for embedding.
+    clickable:      in an iframe, clicking a territory posts {"territory": name} to the parent page.
     """
     svg = render_svg(game, highlight, annotations, heat, show_last_move, hover)
     if map_only:
@@ -228,7 +239,7 @@ def render_html(game, highlight: Iterable[Tuple[str, str]] = (), annotations: Op
 </style>
 </head>
 <body>
-{svg}{_HOVER_JS if hover else ""}
+{svg}{_HOVER_JS if hover else ""}{_CLICK_JS if clickable else ""}
 </body>
 </html>
 """
@@ -298,7 +309,7 @@ def render_html(game, highlight: Iterable[Tuple[str, str]] = (), annotations: Op
 <tr><th></th><th>Player</th><th>Territories</th><th>Armies</th><th>Cards</th></tr>
 {"".join(rows)}
 </table>
-</main>{_HOVER_JS if hover else ""}
+</main>{_HOVER_JS if hover else ""}{_CLICK_JS if clickable else ""}
 </body>
 </html>
 """
