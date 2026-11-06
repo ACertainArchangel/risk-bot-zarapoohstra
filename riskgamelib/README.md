@@ -14,8 +14,10 @@ pip install -e riskgamelib
 from riskgamelib.highlevel import *
 from pprint import pp
 import random as rand
+import webbrowser
+from pathlib import Path
 
-game = HighLevelGame(4)
+game = GameHighLevel(4)
 
 players = game.players
 
@@ -71,5 +73,9 @@ print("\nAfter First Turn:\n")
 pp(players[0].get_game_features())
 
 print(game.current_player.name)
+
+map_path = Path("saved_map_renders/example_map_render.html").resolve()
+game.render_html(path=map_path, show_last_move=True, hover=True, map_only=False) # Map only defaults to false anyway
+webbrowser.open_new_tab(map_path.as_uri())
 
 ```

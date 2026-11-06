@@ -105,6 +105,8 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
         if dry_run:
             return self._dry_run("place_armies", territory, count, return_features=return_features)
         return_val = self.game.game.place_armies(self.player_id, territory, count)
+        if return_val[0]:
+            self.game.last_move = {"type": "place", "player_id": self.player_id, "to": territory, "armies": count}
         if self.army_count==0 and auto_end_phase:
             self.end_phase()
         return return_val
@@ -134,7 +136,13 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
                     return None
                 branches.append({"probability": probability, "state": sim.get_game_features() if return_features else sim.get_game_state()})
             return branches
-        return self.game.game.attack_territory(self.player_id, from_territory, to_territory, num_dice)
+        return_val = self.game.game.attack_territory(self.player_id, from_territory, to_territory, num_dice)
+        if return_val[0]:
+            result = return_val[2]
+            self.game.last_move = {"type": "attack", "player_id": self.player_id, "from": from_territory, "to": to_territory,
+                                   "attacker_losses": result.attacker_losses, "defender_losses": result.defender_losses,
+                                   "conquered": result.territory_conquered}
+        return return_val
 
     def move_in(self, armies: int, dry_run: bool = False, return_features: bool = True):
         """Only to be used in the MOVE_IN phase after a successful attack. Move armies into the newly conquered territory."""
@@ -142,7 +150,11 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
             return None
         if dry_run:
             return self._dry_run("move_in", armies, return_features=return_features)
-        return self.game.game.move_in(self.player_id, armies)
+        pending = self.game.game.pending_move_in
+        return_val = self.game.game.move_in(self.player_id, armies)
+        if return_val[0]:
+            self.game.last_move = {"type": "move_in", "player_id": self.player_id, "from": pending["from"], "to": pending["to"], "armies": armies}
+        return return_val
 
     def fortify(self, from_territory: str, to_territory: str, moving_armies: int, dry_run: bool = False, return_features: bool = True, auto_end_phase=True):
         if not self.is_my_turn() or self.game.game.game_phase != GamePhase.FORTIFY:
@@ -150,6 +162,8 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
         if dry_run:
             return self._dry_run("fortify", from_territory, to_territory, moving_armies, return_features=return_features)
         return_val = self.game.game.fortify_position(self.player_id, from_territory, to_territory, moving_armies)
+        if return_val[0]:
+            self.game.last_move = {"type": "fortify", "player_id": self.player_id, "from": from_territory, "to": to_territory, "armies": moving_armies}
         if return_val[0] and auto_end_phase:
             self.end_phase()
 
@@ -298,6 +312,7 @@ class GameHighLevel:
         for i in range(num_players):
             success, playerid, message = self.game.add_player(name_from_playernum(i))
             self.players.append(PlayerHighLevel(self, playerid, i))
+        self.last_move = None  # Last place/attack/move_in/fortify made through the wrapper, for render_html
 
     @property
     def game_id(self):
@@ -536,3 +551,14 @@ class GameHighLevel:
 
     def get_territories(self):
         return self.game.territory_manager.to_dict()
+    def render_html(self, path: Optional[str] = None, highlight=(), annotations: Optional[Dict[str, str]] = None,
+                    heat: Optional[Dict[str, float]] = None, title: Optional[str] = None,
+                    show_last_move: bool = False, hover: bool = False, map_only: bool = False) -> str:
+        """Self-contained HTML page of the board (see render.render_html for the overlays). Also written to path if given."""
+        from .render import render_html  # Lazy so rendering stays optional
+        html = render_html(self, highlight=highlight, annotations=annotations, heat=heat, title=title,
+                           show_last_move=show_last_move, hover=hover, map_only=map_only)
+        if path:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(html)
+        return html

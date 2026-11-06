@@ -8,6 +8,8 @@ Another todo task would be making card trading in/placement work on any phase be
 
 Another fix: logs should be noped out when we deepcopy a game for dry runs so it doesn't take ages.
 
+Realising reinforce doesn't inforce a topological connection between origin and destination territories!!!!!
+
 ## What this is
 
 Will put more stuff here later.
