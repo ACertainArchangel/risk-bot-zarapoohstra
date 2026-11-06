@@ -8,7 +8,7 @@ from itertools import combinations_with_replacement
 
 from . import new_game
 from .game.game_state import GamePhase
-from .game.combat import BattleOdds
+from .game.combat import BattleOdds, CombatEngine, roll_outcome_probabilities
 
 import numpy as np
 
@@ -82,7 +82,7 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
             return self.game.game.game_phase # Game game game game game game game phase
 
     # dry_run doesn't affect the game state but it still returns what the game state would be if the action were taken.
-    # In the case of stochaistic actions such as combat, it will return the expected value of the game state after the action is taken.
+    # For stochaistic actions (attack rolls) it returns every possible result instead: [{"probability": p, "state": ...}, ...].
     # return_features when false will return the raw game state instead of the features.
     # Any action that isn't legal right now returns None (dry run or not).
 
@@ -104,13 +104,32 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
             return self._dry_run("place_armies", territory, count, return_features=return_features)
         return self.game.game.place_armies(self.player_id, territory, count)
 
-    def attack(self, from_territory: str, to_territory: str, num_dice: Optional[int] = None, dry_run: bool = False, return_features: bool = True, _stochastic: bool = True):
-        """One roll. num_dice defaults to the maximum allowed. Dry runs use the expected-value LUTs."""
+    def attack(self, from_territory: str, to_territory: str, num_dice: Optional[int] = None, dry_run: bool = False, return_features: bool = True):
+        """
+        One roll where num_dice defaults to the maximum allowed.
+        dry_run returns every possible result of the roll (at most 3, whole armies only) as
+        [{"probability": p, "state": features or GameState}, ...], or None if the attack isn't legal.
+        """
         if not self.is_my_turn() or self.game.game.game_phase != GamePhase.ATTACK:
             return None
         if dry_run:
-            return self._dry_run("attack", from_territory, to_territory, num_dice, return_features=return_features, _stochastic=False)
-        return self.game.game.attack_territory(self.player_id, from_territory, to_territory, num_dice, stochaistic=_stochastic)
+            tm = self.game.game.territory_manager
+            from_terr, to_terr = tm.get_territory(from_territory), tm.get_territory(to_territory)
+            if not from_terr or not to_terr:
+                return None
+            max_dice = CombatEngine.get_attacker_dice_count(from_terr.army_count)
+            att_dice = max_dice if num_dice is None else num_dice
+            if not 1 <= att_dice <= max_dice:
+                return None
+            branches = []
+            for attacker_losses, defender_losses, probability in roll_outcome_probabilities(att_dice, CombatEngine.get_defender_dice_count(to_terr.army_count)):
+                sim = copy.deepcopy(self)
+                ok, _, _ = sim.game.game.attack_territory(sim.player_id, from_territory, to_territory, num_dice, outcome=(attacker_losses, defender_losses))
+                if not ok:
+                    return None
+                branches.append({"probability": probability, "state": sim.get_game_features() if return_features else sim.get_game_state()})
+            return branches
+        return self.game.game.attack_territory(self.player_id, from_territory, to_territory, num_dice)
 
     def move_in(self, armies: int, dry_run: bool = False, return_features: bool = True):
         """Only to be used in the MOVE_IN phase after a successful attack. Move armies into the newly conquered territory."""
@@ -339,8 +358,8 @@ class HighLevelGame:
                 if adj not in players_territories:
                     border_sa += 1
                     ratios_us_them.append(t.army_count/adj.army_count)
-                    worst_loss_prob = max(worst_loss_prob, BattleOdds.win_probability(max(round(adj.army_count), 1), max(1, round(t.army_count)))) # HACK: This is a temporary approximation of the true expected value of win probability. This needs to be fixed.
-                    best_win_prob = max(best_win_prob, BattleOdds.win_probability(max(1, round(t.army_count)), max(1, round(adj.army_count)))) # HACK: We need a property that retains the same wipeout probability as before fractional troops were attained. We can use a ".last_whole_troop_count". Often the rounded val is the exact same as the last whole troop count is the same so this is fine for now.
+                    worst_loss_prob_def = max(worst_loss_prob_def, BattleOdds.win_probability(adj.army_count, t.army_count))
+                    best_win_prob_atk = max(best_win_prob_atk, BattleOdds.win_probability(t.army_count, adj.army_count))
 
                     if adj not in counted_troops_in:
                         counted_troops_in.append(adj)
@@ -404,7 +423,6 @@ class HighLevelGame:
 
         # Worst route E -> F -> S: an adjacent enemy stack E conquers front territory F, moves in all but
         # one army, then conquers second-line territory S. Zero if second line does not exist.
-        # Armies are rounded (expected-value dry runs make them fractional); an owned territory holds at least 1.
         mine = {t.name for t in players_territories} # A set not a dict
         front_names = {t.name for t in players_territories if any(n not in mine for n in t.adjacent_territories)} # A set not a dict
         breakthrough = 0.0
@@ -413,7 +431,7 @@ class HighLevelGame:
             for e in (tm.get_territory(n) for n in f.adjacent_territories if n not in mine):
                 for s in second_line:
                     breakthrough = max(breakthrough, BattleOdds.breakthrough_probability(
-                        max(1, round(e.army_count)), max(1, round(f.army_count)), max(1, round(s.army_count))))
+                        e.army_count, f.army_count, s.army_count))
         features["enemy_breakthrough_max_probability"] = breakthrough
 
         return features
