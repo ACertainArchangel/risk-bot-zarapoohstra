@@ -270,7 +270,7 @@ Content:
         else:
             return get_possible_moves(self, fortify_topk_origin, fortify_bottomk_dest, fortify_troop_steps)
 
-    def move_to_func(self, move, phase=None):
+    def move_to_func(self, move, phase=None, dry_run=False):
 
         if phase is None:
             phase = self.game.game_phase
@@ -278,15 +278,15 @@ Content:
         if phase==GamePhase.GAME_OVER:
             raise ValueError("OH NOES!!1! Y U CONVERTIN MOVES IF TEH GAME IZ OVAR, HUH??/??!1!! Y U DOIN THE MOVE CONVERSIONZ?!?!?!?!!?!? 😾")
         elif phase==GamePhase.ATTACK:
-            return lambda: self.attack(*move)
+            return lambda: self.attack(*move, dry_run=dry_run)
         elif phase==GamePhase.REINFORCEMENT:
-            return lambda: self.place_armies(move, 1)
+            return lambda: self.place_armies(move, 1, dry_run=dry_run)
         elif phase==GamePhase.SETUP:
-            return lambda: self.place_armies(move, 1)
+            return lambda: self.place_armies(move, 1, dry_run=dry_run)
         elif phase==GamePhase.MOVE_IN:
-            return lambda: self.move_in(move)
+            return lambda: self.move_in(move, dry_run=dry_run)
         elif phase==GamePhase.FORTIFY:
-            return lambda: self.fortify(*move)
+            return lambda: self.fortify(*move, dry_run=dry_run)
         else:
             raise ValueError("Huh? I expected ATTACK, REINFORCEMENT, SETUP, MOVE_IN, or FORTIFY for `phase`. Bruthuh eeeeeh. What's that bruthuh?")
 
