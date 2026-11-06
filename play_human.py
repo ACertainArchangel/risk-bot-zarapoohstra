@@ -16,7 +16,7 @@ class RandomAgent:
         p = self.player
         while p.is_my_turn() and p.game.game_phase != GamePhase.GAME_OVER:
             phase = p.game.game_phase
-            time.sleep(self.delay / 20 if phase == GamePhase.SETUP else self.delay)
+            time.sleep(self.delay)
             if phase == GamePhase.REINFORCEMENT:
                 p.trade_cards()
             moves = p.get_possible_moves()
