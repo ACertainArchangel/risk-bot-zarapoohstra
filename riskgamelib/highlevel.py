@@ -99,12 +99,15 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
             return None
         return sim.get_game_features() if return_features else sim.get_game_state()
 
-    def place_armies(self, territory: str, count: int, dry_run: bool = False, return_features: bool = True):
+    def place_armies(self, territory: str, count: int, dry_run: bool = False, return_features: bool = True, auto_end_phase = True):
         if not self.is_my_turn() or (self.game.game.game_phase != GamePhase.REINFORCEMENT and self.game.game.game_phase != GamePhase.SETUP):
             return None
         if dry_run:
             return self._dry_run("place_armies", territory, count, return_features=return_features)
-        return self.game.game.place_armies(self.player_id, territory, count)
+        return_val = self.game.game.place_armies(self.player_id, territory, count)
+        if self.army_count==0 and auto_end_phase:
+            self.end_phase()
+        return return_val
 
     def attack(self, from_territory: str, to_territory: str, num_dice: Optional[int] = None, dry_run: bool = False, return_features: bool = True):
         """
@@ -141,12 +144,16 @@ class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
             return self._dry_run("move_in", armies, return_features=return_features)
         return self.game.game.move_in(self.player_id, armies)
 
-    def fortify(self, from_territory: str, to_territory: str, moving_armies: int, dry_run: bool = False, return_features: bool = True):
+    def fortify(self, from_territory: str, to_territory: str, moving_armies: int, dry_run: bool = False, return_features: bool = True, auto_end_phase=True):
         if not self.is_my_turn() or self.game.game.game_phase != GamePhase.FORTIFY:
             return None
         if dry_run:
             return self._dry_run("fortify", from_territory, to_territory, moving_armies, return_features=return_features)
-        return self.game.game.fortify_position(self.player_id, from_territory, to_territory, moving_armies)
+        return_val = self.game.game.fortify_position(self.player_id, from_territory, to_territory, moving_armies)
+        if return_val[0] and auto_end_phase:
+            self.end_phase()
+
+        return return_val
 
     def end_phase(self, dry_run: bool = False, return_features: bool = True):
         """The "stop" action: reinforcement -> attack, attack -> fortify, fortify -> end of turn."""
