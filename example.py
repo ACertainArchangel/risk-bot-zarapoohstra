@@ -2,7 +2,7 @@ from riskgamelib.highlevel import *
 from pprint import pp
 import random as rand
 
-game = HighLevelGame(4)
+game = GameHighLevel(4)
 
 players = game.players
 

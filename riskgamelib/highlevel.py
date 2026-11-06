@@ -16,7 +16,7 @@ from .data import TERRITORY_DATA
 
 from .possible_moves import get_possible_moves
 
-__all__ = ["HighLevelGame", "PlayerHighLevel", "GamePhase", "best_trade_plan"]
+__all__ = ["GameHighLevel", "PlayerHighLevel", "GamePhase", "best_trade_plan"]
 
 _CARD_TYPES = ("Infantry", "Cavalry", "Artillery", "Wild")
 
@@ -43,8 +43,8 @@ def name_from_playernum(i):
     return f"Player {i + 1}"
 
 class PlayerHighLevel: # Internal but no _ so vscode doesn't yell at me
-    """Created by HighLevelGame do not construct manually."""
-    def __init__(self, game: HighLevelGame, player_id: str, player_index: int):
+    """Created by GameHighLevel do not construct manually."""
+    def __init__(self, game: GameHighLevel, player_id: str, player_index: int):
         self.game = game
         self.player_id = player_id
         self.player_index = player_index
@@ -260,7 +260,7 @@ Content:
     # This will likely be used by nobody but it's here for completeness
 
     def get_game_state(self):
-        return self.game.game # As in the object behind our wrapper. GameState not HighLevelGame.
+        return self.game.game # As in the object behind our wrapper. GameState not GameHighLevel.
 
     # Useful
 
@@ -291,7 +291,7 @@ Content:
             raise ValueError("Huh? I expected ATTACK, REINFORCEMENT, SETUP, MOVE_IN, or FORTIFY for `phase`. Bruthuh eeeeeh. What's that bruthuh?")
 
 
-class HighLevelGame:
+class GameHighLevel:
     def __init__(self, num_players: int, name_from_playernum: Callable[[int], str] = name_from_playernum): # Callable that takes int & returns str
         self.game = new_game(num_players=num_players)
         self.players = []
