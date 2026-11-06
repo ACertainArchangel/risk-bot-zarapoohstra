@@ -10,6 +10,8 @@ Another fix: logs should be noped out when we deepcopy a game for dry runs so it
 
 Realising fortify doesn't inforce a topological connection between origin and destination territories!!!!!
 
+## Features
+
 Missing features: 
     Per player:
         best probability to win per continent/worst probability to lose per continent (replaces the current global best/worst).
@@ -50,7 +52,6 @@ Where this subset includes:
     strongest_opponent_by_territories_idx
     strongest_opponent_by_troop_count_idx
     average_of_opponent_features
-
 
 ## What this is
 
