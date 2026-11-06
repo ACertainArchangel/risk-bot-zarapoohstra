@@ -24,11 +24,14 @@ player = game.current_player
 has_printed_an_expectation = False
 while game.current_player==player:
     if game.game_phase!=GamePhase.ATTACK:
-        possible_moves = tuple(player.get_possible_moves())
-        move = rand.choice(possible_moves)
-        move_lambda = player.move_to_func(move)
-        print(game.game_phase, move)
-        move_lambda()
+        try:
+            possible_moves = tuple(player.get_possible_moves())
+            move = rand.choice(possible_moves)
+            move_lambda = player.move_to_func(move)
+            print(game.game_phase, move)
+            move_lambda()
+        except:
+            player.end_phase()
     else:
         try:
             if rand.randint(1, 10)!=10:
