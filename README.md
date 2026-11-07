@@ -53,6 +53,30 @@ Where this subset includes:
     strongest_opponent_by_troop_count_idx
     average_of_opponent_features
 
+## Things to add thereafter (roadmap):
+
+Agent ABC
+
+Chat feature on human board
+
+Greedy agent
+
+LLM agent
+
+TradML Agent-A
+MLP agent
+TD(λ) (offline λ-returns, train with minibatches. not traces cus post-hoc interperetability) script for Model A training and MLP agent (Adam for both). Share a reward of 0.4 based on (share proportional to) army share squared at a round cap of 200 but ideally they won't reach that or will stop reaching it.
+
+TradML Agent-B
+scikit-tree oblique trees agent (TradML Agent-C).
+FVI loop for TradML-B and oblique trees. Share a reward of 0.4 based on (share proportional to) army share squared at a round cap of 200 but ideally they won't reach that or will stop reaching it.
+
+Full tournaments and evals with OpenSkill; power analysis to test each hypothesis that each of our agents wins more often than not compared to all LLMs against the same opponents given the opponents are (various combos of non-human-agents). Use holm correction since we will have a LOT of hypotheses.
+
+Write report
+
+Have fun fighting our risk robots and include observations in an appendix that doesn't matter for the headline result but still can be fun or interesting.
+
 ## What this is
 
 Will put more stuff here later.
