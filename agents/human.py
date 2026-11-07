@@ -11,6 +11,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from agent import Agent
 
 from riskgamelib.highlevel import GamePhase, PlayerHighLevel
 
@@ -18,10 +19,10 @@ PAGE = Path(__file__).with_name("human_ui.html")
 CARD_DRAW = re.compile(r"(.+) receives a (\w+) card$")
 
 
-class HumanAgent:
+class HumanAgent(Agent):
     def __init__(self, player: PlayerHighLevel, port: int = 8000, open_browser: bool = True):
-        self.player = player
-        self.game = player.game
+        super().__init__(player)
+
         self.actions = queue.Queue()  # (action dict, reply queue) from the page
         self.message = ""
         agent = self
