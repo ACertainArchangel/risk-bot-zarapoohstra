@@ -55,8 +55,6 @@ Where this subset includes:
 
 ## Things to add thereafter (roadmap):
 
-Agent ABC
-
 Chat feature on human board
 
 Greedy agent
