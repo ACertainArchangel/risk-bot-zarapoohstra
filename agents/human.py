@@ -11,7 +11,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from agent import Agent
+from .agent import Agent
 
 from riskgamelib.highlevel import GamePhase, PlayerHighLevel
 
@@ -71,9 +71,6 @@ class HumanAgent(Agent):
         print(f"{player.name} plays at {self.url}")
         if open_browser:
             webbrowser.open_new_tab(self.url)
-
-    def my_turn(self) -> bool:
-        return self.player.is_my_turn() and self.game.game_phase != GamePhase.GAME_OVER
 
     def loop(self):
         """Play this player's turn from the browser; returns once the turn (or the game) is over."""
