@@ -3,3 +3,4 @@
 */build
 /riskgamelib.egg-info/*
 riskgamelib.egg-info/
+*.\?.py
