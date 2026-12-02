@@ -6,8 +6,6 @@ I noticed cards are only one of the four types (infantry, cavilry, artillary, wi
 
 Another todo task would be making auto trade and place on eliminate bringing to 6+ cards like in normal risk. Also start with 5+ = forced auto trade.
 
-Another fix: logs should be noped out when we deepcopy a game for dry runs so it doesn't take ages.
-
 Realising fortify doesn't inforce a topological connection between origin and destination territories!!!!!
 
 ## Features
