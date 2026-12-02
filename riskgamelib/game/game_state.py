@@ -10,6 +10,7 @@ from .territory import TerritoryManager
 from .combat import CombatEngine, CombatResult, roll_outcome_probabilities
 from .cards import CardManager
 from .notepad import NotepadManager
+import copy
 
 class GamePhase(Enum):
     SETUP = "setup"
@@ -713,8 +714,22 @@ class GameState:
         scores.sort(key=lambda x: x['territory_count'], reverse=True)
         return scores
     
+    def __deepcopy__(self, memo):
+        """Overrided so deep copy comes with no log; and disables logging on the copy."""
+        new = self.__class__.__new__(self.__class__)  # skips __init__, so no RNG
+        memo[id(self)] = new
+        for k, v in self.__dict__.items():
+            if k == "game_log":
+                new.game_log = None # Yea it's not a list what are you gonna do about it
+            else:
+                setattr(new, k, copy.deepcopy(v, memo))
+        new._logging = False
+        return new
+
     def log_event(self, event: str) -> None:
         """Add an event to the game log."""
+        if not getattr(self, "_logging", True):
+            return
         timestamp = datetime.now().strftime("%H:%M:%S")
         self.game_log.append(f"[{timestamp}] {event}")
     
