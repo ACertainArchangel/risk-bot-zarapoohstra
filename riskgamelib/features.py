@@ -2,10 +2,11 @@ import copy
 import numpy as np
 
 from .game.combat import BattleOdds, CombatEngine, roll_outcome_probabilities
+from .game.game_state import GameState
 
 def board_features(game, order: list, beam_width: int = None, min_probability: float = None,
                    search_budget: int = None) -> dict:
-    f = _base_features(game, game.get_current_player().player_id, order)
+    f = _base_features(game, order[0].player_id, order)
 
     ...
     beam_width
@@ -134,15 +135,21 @@ def _features_from_player(game, player) -> dict:
 
     return features
 
-def _base_features(game, pid: str, players_in_order):
+def _base_features(game: GameState, pid: str, players_in_order):
 
     g = game
     p = game.players[pid]
     tm = game.territory_manager
     cm = game.card_manager
 
+    owner = {name: t.owner for name, t in tm.territories.items()}
+    armies = {name: t.army_count for name, t in tm.territories.items()}
+    adj = {name: tuple(t.adjacent_territories) for name, t in tm.territories.items()}
+    continent_of = {name: t.continent for name, t in tm.territories.items()}
+    mine = [t for t, o in owner.items() if o == pid]
     features = {}
     features["players"] = list(map(lambda player: _features_from_player(game, player), players_in_order)) # Players starting with me ending in future peeps.
+    continents = {c: tuple(info["territories"]) for c, info in tm.continents.items()}
 
     territories_by_player = [0]
 
@@ -168,4 +175,23 @@ def _base_features(game, pid: str, players_in_order):
         {k: sum(d[k] for d in other_players) / len(other_players) for k in other_players[0]}
         if other_players else None
     )
+
+    worst_loss_prob_def = dict.fromkeys(continents, 0.0)  # by the continent of the territory we'd lose
+    best_win_prob_atk = dict.fromkeys(continents, 0.0)    # by the continent of the territory we'd take
+    for t in mine:
+        for n in adj[t]:
+            if owner[n] == pid:
+                continue
+            worst_loss_prob_def[continent_of[t]] = max(worst_loss_prob_def[continent_of[t]], BattleOdds.win_probability(armies[n], armies[t]))
+            best_win_prob_atk[continent_of[n]] = max(best_win_prob_atk[continent_of[n]], BattleOdds.win_probability(armies[t], armies[n]))
+
+
+    continent_key = lambda c: c.lower().replace(" ", "_")  # "North America" -> "north_america"; title case to snake case.
+
+    for c in continents:
+        features[f"{continent_key(c)}_worst_front_line_defense_lose_prob"] = worst_loss_prob_def[c]
+    for c in continents:
+        features[f"{continent_key(c)}_best_front_line_attack_win_prob"] = best_win_prob_atk[c]
+
     return features
+
