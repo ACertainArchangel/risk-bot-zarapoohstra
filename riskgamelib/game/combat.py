@@ -5,6 +5,8 @@ from itertools import product
 from typing import List, Optional, Tuple
 from dataclasses import dataclass
 
+import numpy as np
+
 @dataclass
 class CombatResult:
     attacker_losses: int
@@ -217,3 +219,87 @@ class BattleOdds: # We must prove rolling max is the universally optimal strateg
         """P(conquer the front territory, move in all but one army, then conquer the second-line territory from there)."""
         return sum(p * cls.win_probability(k - 1, second_line)
                    for k, p in enumerate(cls.win_survivors(attackers, front)) if k >= 3)
+
+
+class ConquestTable:
+    "table[a, d, k] = P(a territory holding a armies conquers d defenders and is left with k armies); max dice."
+    def __init__(self, cap: int = 255): # We can go 337 if it crashes out; on a 172 df quantised chi squared intager it's the cap 99.9% we have confidance that no sample goes over out of one billion. Totally sucked this out of my thumb but that's what feels right. It came to me in a dream, okay? Oh wait no we can extend it on exceed. Duh. Cole you do that I'm lazy.
+        self.cap = cap
+        self.table = np.zeros((cap+1, cap+1, cap+1))
+        for a in range(cap+1):
+            self.table[a, 0, a] = 1.0
+            if a < 2:
+                continue # can't attack
+            for d in range(1, cap + 1):
+                for al, dl, p in roll_outcome_probabilities(CombatEngine.get_attacker_dice_count(a),
+                                                            CombatEngine.get_defender_dice_count(d)):
+                    self.table[a, d] += p * self.table[a - al, d - dl]
+    def __getitem__(self, idx):
+        return self.table[idx]
+
+conquest_table = ConquestTable()
+
+class ArmyDistribution(np.ndarray):
+    """
+    dist[k] = P(k armies). Territory.army_count may hold one instead of an int (the stochaistic return).
+    It does .attack, .mean, .normalized() and .sum(); every other arithmetic op raises, so code that expects an int
+    crashes instead of quietly working on the probabilities.
+    """
+    def __new__(cls, armies, size=None):
+        if size is None:
+            size = armies + 1
+        # Convert input data `v` into an ndarray and cast it to `cls`
+        obj = np.zeros(size).view(cls)
+        obj[armies] = 1.0
+        return obj
+
+    def __array_finalize__(self, obj):
+        #https://numpy.org/doc/stable/reference/arrays.classes.html#subclassing-ndarray
+        if obj is None:
+            return
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        if ufunc is np.add and method == "reduce": # .sum() is fine
+            return ufunc.reduce(*(np.asarray(x) for x in inputs), **kwargs)
+        raise TypeError(f"ArmyDistribution doesn't do arithmetic ({ufunc.__name__}); use .mean, .attack, .normalized() or .sum()")
+
+    def __repr__(self):
+        return f"ArmyDistribution({np.asarray(self)!r})"
+    __str__ = __repr__ # ndarray's printing runs ufuncs
+
+    @classmethod
+    def of(cls, armies, size=None) -> "ArmyDistribution":
+        """armies as a distribution: an int becomes a point mass, a distribution passes through (zero-padded to size if given)."""
+        if not isinstance(armies, ArmyDistribution):
+            return cls(int(armies), size)
+        if size is None or size == armies.size:
+            return armies
+        assert size >= armies.size
+        out = cls(0, size); out[0] = 0.0
+        out[:armies.size] = armies
+        return out
+
+    @property
+    def mean(self) -> float:
+        """Expected armies, normalised by the mass: E[k | this distribution]. A property (unlike ndarray.mean), so .mean() crashes."""
+        p = np.asarray(self)
+        return float(np.arange(p.size) @ p / p.sum())
+
+    def normalized(self) -> "ArmyDistribution":
+        """Scaled to mass 1, e.g. a spearhead's distribution given that it succeeded."""
+        p = np.asarray(self)
+        return (p / p.sum()).view(ArmyDistribution)
+
+    def attack(self, defenders, table: ConquestTable = conquest_table) -> "ArmyDistribution":
+        """
+        This stack attacks `defenders` (an int or an ArmyDistribution) until it conquers or is down to 1 army, max dice,
+        then moves in all but one. Returns the distribution of armies moved into the conquered territory; its mass is
+        P(conquest) (lost mass = failure). A distribution of defenders is the probability weighted sum over its counts.
+        """
+        assert self.size <= table.cap # If this breaks just bump the cap. Only a troll would have more than 255 armies in a territory.
+        a = np.asarray(self)
+        d = np.asarray(ArmyDistribution.of(defenders))
+        proba = np.zeros(a.size)
+        for idx in np.flatnonzero(d): # A point mass is one pass
+            proba += d[idx] * (a @ table[:a.size, min(idx, table.cap), 1:a.size + 1])  # left with k in the old territory -> k - 1 move in
+        return proba.view(ArmyDistribution)

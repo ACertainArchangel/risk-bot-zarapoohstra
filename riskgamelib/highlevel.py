@@ -374,7 +374,7 @@ class GameHighLevel:
 
     def get_features(self, as_player, phase_encoding="1Hot", **search_options) -> dict:
         """
-        Dump a bunch of features. search_options for search AlGorerhythm (beam_width, min_probability, search_budget).
+        Dump a bunch of features. search_options for search AlGorerhythm (min_probability, search_budget).
         """
 
         g = self.game

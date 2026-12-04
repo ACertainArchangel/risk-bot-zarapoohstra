@@ -1,23 +1,34 @@
+# Import-ant stuff
+
 import copy
+import math
 import numpy as np
 
-from .game.combat import BattleOdds, CombatEngine, roll_outcome_probabilities
-from .game.game_state import GameState
+from .game.combat import ArmyDistribution # Army counts may be ints or distributions; read them through ArmyDistribution.of(...)
+from .game.game_state import GameState, GamePhase
+from .game.player import Player
 
-def board_features(game, order: list, beam_width: int = None, min_probability: float = None,
-                   search_budget: int = None) -> dict:
-    f = _base_features(game, order[0].player_id, order)
+import itertools
 
-    ...
-    beam_width
-    min_probability
-    search_budget
-    ...
+def board_features(game, order: list, min_probability: float = 0.01,
+                   search_budget: int = 4000) -> dict:
+    """The whole enchilada: board-wide features, player features, and hypothetical feature subsets for each player after their best rampage and after each continent sweep."""
+
+    if isinstance(order[0], Player):
+        order = list(map(lambda p: p.player_id, order))
+
+    f = {}
+    f["players"] = player_features(game, order, min_probability=min_probability, search_budget=search_budget)
+    f.update(_summary(game, order, f["players"]))
 
     return f
 
-def _features_from_player(game, player) -> dict:
-
+###################################################################################################
+###################################################################################################
+# PLAYER WIDE AND PER PLAYER THINGS
+###################################################################################################
+###################################################################################################
+def _features_from_player(game, player):
     features = {}
 
     g = game
@@ -29,44 +40,36 @@ def _features_from_player(game, player) -> dict:
     features["income"] = income
 
     players_territories = tm.get_territories_by_owner(p.player_id)
+    mine = {t.name for t in players_territories} # A set not a dict
+    dist = {name: ArmyDistribution.of(t.army_count) for name, t in tm.territories.items()} # ints become point masses
+    expected_armies = {name: d.mean for name, d in dist.items()} # The linear features use E[armies]
 
-    north_american_territories_owned = [t for t in players_territories if t.continent=="North America"]
-    south_american_territories_owned = [t for t in players_territories if t.continent=="South America"]
-    african_territories_owned = [t for t in players_territories if t.continent=="Africa"]
-    australian_territories_owned = [t for t in players_territories if t.continent=="Australia"]
-    asian_territories_owned = [t for t in players_territories if t.continent=="Asia"]
-    european_territories_owned = [t for t in players_territories if t.continent=="Europe"]
-    
-    features["distance_to_completing_north_america"] = 9-len(north_american_territories_owned)
-    features["distance_to_completing_south_america"] = 4-len(south_american_territories_owned)
-    features["distance_to_completing_africa"] = 6-len(african_territories_owned)
-    features["distance_to_completing_australia"] = 4-len(australian_territories_owned)
-    features["distance_to_completing_asia"] = 12-len(asian_territories_owned)
-    features["distance_to_completing_europe"] = 7-len(european_territories_owned)
+    for c, info in tm.continents.items(): # Counted off the map so other board topologies work too
+        features[f"distance_to_completing_{c.lower().replace(' ', '_')}"] = sum(n not in mine for n in info["territories"])
 
     border_sa = 0
     ratios_us_them = []
     us_border_troops = 0
     them_border_troops = 0
-    counted_troops_in = []
+    counted_troops_in = set() # Names
     worst_loss_prob_def = 0
     best_win_prob_atk = 0
     for t in players_territories:
         adjacent_territories = [tm.get_territory(name) for name in t.adjacent_territories]
         for adj in adjacent_territories:
-            if adj not in players_territories:
+            if adj.name not in mine:
                 border_sa += 1
-                ratios_us_them.append(t.army_count/adj.army_count)
-                worst_loss_prob_def = max(worst_loss_prob_def, BattleOdds.win_probability(adj.army_count, t.army_count))
-                best_win_prob_atk = max(best_win_prob_atk, BattleOdds.win_probability(t.army_count, adj.army_count))
+                ratios_us_them.append(expected_armies[t.name]/expected_armies[adj.name])
+                worst_loss_prob_def = max(worst_loss_prob_def, float(dist[adj.name].attack(t.army_count).sum()))
+                best_win_prob_atk = max(best_win_prob_atk, float(dist[t.name].attack(adj.army_count).sum()))
 
-                if adj not in counted_troops_in:
-                    counted_troops_in.append(adj)
-                    them_border_troops += adj.army_count
+                if adj.name not in counted_troops_in:
+                    counted_troops_in.add(adj.name)
+                    them_border_troops += expected_armies[adj.name]
 
-                if t not in counted_troops_in:
-                    counted_troops_in.append(t)
-                    us_border_troops += t.army_count
+                if t.name not in counted_troops_in:
+                    counted_troops_in.add(t.name)
+                    us_border_troops += expected_armies[t.name]
 
 
     features["border_surface_area"] = border_sa
@@ -83,24 +86,21 @@ def _features_from_player(game, player) -> dict:
 
     features["eliminated"] = p.is_eliminated
 
-    my_armies = sum([t.army_count for t in tm.get_territories_by_owner(p.player_id)])
+    my_armies = sum([expected_armies[t.name] for t in players_territories])
 
-    features["army_share"] = my_armies / sum(t.army_count for t in tm.get_all_territories())
+    features["army_share"] = my_armies / sum(expected_armies.values())
 
-    own_territories = tm.get_territories_by_owner(p.player_id)
-    own_names = {t.name for t in own_territories}
-
-    front_line_territories = {t.name for t in own_territories if any(n not in own_names for n in t.adjacent_territories)} # Set comprehentions!
-    second_line_territories = {t.name for t in own_territories if (not any(n not in own_names for n in t.adjacent_territories)) and any(n in front_line_territories for n in t.adjacent_territories)}
-    interior_territories = {t.name for t in own_territories if t.name not in front_line_territories}
-
+    front_line_territories = {t.name for t in players_territories if any(n not in mine for n in t.adjacent_territories)} # Set comprehentions!
+    second_line_territories = {t.name for t in players_territories if (not any(n not in mine for n in t.adjacent_territories)) and any(n in front_line_territories for n in t.adjacent_territories)}
+    interior_territories = {t.name for t in players_territories if t.name not in front_line_territories}
+    front_names = front_line_territories
     front_line_territories = [tm.get_territory(n) for n in front_line_territories]
     second_line_territories = [tm.get_territory(n) for n in second_line_territories]
     interior_territories = [tm.get_territory(n) for n in interior_territories]
 
-    front_line_armies = sum(t.army_count for t in front_line_territories)
-    second_line_armies = sum(t.army_count for t in second_line_territories)
-    interior_armies = sum(t.army_count for t in interior_territories)
+    front_line_armies = sum(expected_armies[t.name] for t in front_line_territories)
+    second_line_armies = sum(expected_armies[t.name] for t in second_line_territories)
+    interior_armies = sum(expected_armies[t.name] for t in interior_territories)
 
     features["interior_army_fraction"] = interior_armies/my_armies if my_armies else 0
 
@@ -109,7 +109,7 @@ def _features_from_player(game, player) -> dict:
     for t in front_line_territories:
         for adj in second_line_territories:
             if adj.name in t.adjacent_territories:
-                second_to_front_ratios.append(adj.army_count/t.army_count)
+                second_to_front_ratios.append(expected_armies[adj.name]/expected_armies[t.name])
 
     features["second_line_ratio_average"] = sum(second_to_front_ratios)/len(second_to_front_ratios) if second_to_front_ratios else 0
 
@@ -122,21 +122,56 @@ def _features_from_player(game, player) -> dict:
 
     # Worst route E -> F -> S: an adjacent enemy stack E conquers front territory F, moves in all but
     # one army, then conquers second-line territory S. Zero if second line does not exist.
-    mine = {t.name for t in players_territories} # A set not a dict
-    front_names = {t.name for t in players_territories if any(n not in mine for n in t.adjacent_territories)} # A set not a dict
     breakthrough = 0.0
-    for f in (tm.get_territory(n) for n in front_names):
+    for f in front_line_territories:
         second_line = [tm.get_territory(n) for n in f.adjacent_territories if n in mine and n not in front_names]
         for e in (tm.get_territory(n) for n in f.adjacent_territories if n not in mine):
             for s in second_line:
-                breakthrough = max(breakthrough, BattleOdds.breakthrough_probability(
-                    e.army_count, f.army_count, s.army_count))
+                breakthrough = max(breakthrough, float(dist[e.name].attack(f.army_count).attack(s.army_count).sum()))
     features["enemy_breakthrough_max_probability"] = breakthrough
 
     return features
 
-def _base_features(game: GameState, pid: str, players_in_order):
+def player_features(game: GameState, players_in_order, min_probability: float = 0.01,
+                   search_budget: int = 4000) -> list:
+    players = []
+    eliminated = {pid: p.is_eliminated for pid, p in game.players.items()}
+    alive = [pid for pid in list(game.player_order) if not eliminated[pid]] # Ah ah ah ah stayin' alive, stayin' alive. Ah ah ah ah stayin' alIIIIIIIIIiIiIIIIIIIIIIIIIiIiIIIIIIIIIIIIIIIiiiiiiiiiive.
+    continents = game.territory_manager.continents
 
+    # Disruption features: per continent someone holds, P(each other player takes one of its territories).
+    disruption = _disruption_features(game, min_probability, search_budget, players_in_order, next_player=True)
+
+    for i, pid in enumerate(players_in_order):
+        f = _base_features(game, pid)
+        player_is_alive = pid in alive
+        rampage = best_rampage(game, pid, min_probability=min_probability, budget=search_budget)
+
+        f["best_rampage_expected_conquests"] = sum(r.expected_conquests for r in rampage)
+        f["best_rampage_completion_probability"] = math.prod(r.completion_probability for r in rampage) if rampage else 0.0 # Legs are independent; prod([]) is 1
+
+        mine = frozenset(game.players[pid].territories)
+        threats = [best_rampage(game, enemy, targets=mine, min_probability=min_probability, budget=search_budget)
+                    for enemy in alive if enemy != pid] if player_is_alive else []
+        f["enemy_rampage_expected_conquests"] = max((sum(r.expected_conquests for r in plan) for plan in threats), default=0.0)
+
+        sweeps = {c: best_conquest(game, pid, info["territories"], min_probability, search_budget) if player_is_alive else (0.0, [])
+                    for c, info in continents.items()}
+        for c in continents:
+            f[f"{c.lower().replace(' ', '_')}_sweep_probability"] = sweeps[c][0]
+
+        f.update(disruption[i])
+
+        for c in continents:
+            f[f"post_{c.lower().replace(' ', '_')}_rampage_feature_subset"] = _feature_subset(_conquer(game, pid, sweeps[c][1]), players_in_order, min_probability, search_budget)
+        f["post_own_optimal_rampage_feature_subset"] = _feature_subset(_conquer(game, pid, rampage),
+                                                                       players_in_order, min_probability, search_budget)
+
+        players.append(f)
+    return players
+
+def _base_features(game: GameState, pid: str):
+    "This is the base feature set for one player (no searches). It is used to build the full feature set and the hypothetical subsets."
     g = game
     p = game.players[pid]
     tm = game.territory_manager
@@ -147,34 +182,8 @@ def _base_features(game: GameState, pid: str, players_in_order):
     adj = {name: tuple(t.adjacent_territories) for name, t in tm.territories.items()}
     continent_of = {name: t.continent for name, t in tm.territories.items()}
     mine = [t for t, o in owner.items() if o == pid]
-    features = {}
-    features["players"] = list(map(lambda player: _features_from_player(game, player), players_in_order)) # Players starting with me ending in future peeps.
+    features = _features_from_player(game, p)
     continents = {c: tuple(info["territories"]) for c, info in tm.continents.items()}
-
-    territories_by_player = [0]
-
-    players_in_order_no_me = copy.copy(players_in_order)
-    players_in_order_no_me.pop(0)
-
-    for player in players_in_order_no_me:
-        territories_by_player.append(len(player.territories))
-
-    features["strongest_opponent_by_territories_idx"] = np.argmax(territories_by_player)
-
-    troop_counts_by_player = [0]
-    
-    for player in players_in_order_no_me:
-        troop_counts_by_player.append(sum([tm.get_territory(t).army_count for t in player.territories]))
-
-    features["strongest_opponent_by_troop_count_idx"] = np.argmax(troop_counts_by_player)
-
-
-    other_players = features["players"][1:]
-    other_players = [p for p in other_players if not p["eliminated"]]
-    features["average_of_opponent_features"] = (
-        {k: sum(d[k] for d in other_players) / len(other_players) for k in other_players[0]}
-        if other_players else None
-    )
 
     worst_loss_prob_def = dict.fromkeys(continents, 0.0)  # by the continent of the territory we'd lose
     best_win_prob_atk = dict.fromkeys(continents, 0.0)    # by the continent of the territory we'd take
@@ -182,8 +191,8 @@ def _base_features(game: GameState, pid: str, players_in_order):
         for n in adj[t]:
             if owner[n] == pid:
                 continue
-            worst_loss_prob_def[continent_of[t]] = max(worst_loss_prob_def[continent_of[t]], BattleOdds.win_probability(armies[n], armies[t]))
-            best_win_prob_atk[continent_of[n]] = max(best_win_prob_atk[continent_of[n]], BattleOdds.win_probability(armies[t], armies[n]))
+            worst_loss_prob_def[continent_of[t]] = max(worst_loss_prob_def[continent_of[t]], float(ArmyDistribution.of(armies[n]).attack(armies[t]).sum()))
+            best_win_prob_atk[continent_of[n]] = max(best_win_prob_atk[continent_of[n]], float(ArmyDistribution.of(armies[t]).attack(armies[n]).sum()))
 
 
     continent_key = lambda c: c.lower().replace(" ", "_")  # "North America" -> "north_america"; title case to snake case.
@@ -195,3 +204,170 @@ def _base_features(game: GameState, pid: str, players_in_order):
 
     return features
 
+###################################################################################################
+###################################################################################################
+# Fighting and searches
+###################################################################################################
+###################################################################################################
+
+# Conquest table, ArmyDistribution and .attack live in game/combat.py so GameState can hold distributions.
+
+from typing import Optional, NamedTuple
+
+class Rampage(NamedTuple): # One spearhead's run; also each leg of a best_conquest plan
+    source: str                    # the territory the spearhead formation starts on
+    path: tuple                    # territories conquered, in order
+    expected_conquests: float      # sum over the path of P(conquering it up to there)
+    completion_probability: float  # P(conquering the whole path)
+    final: ArmyDistribution        # armies moved into path[-1]; mass = completion_probability
+
+def best_rampage(game: GameState, pid: str, targets=None, min_probability: float = None,
+                 budget: int = None, forkbomb=1) -> list[Rampage]:
+    """
+    Most expected conquests of any best run at any given opponent teritory or set of opponent 
+    territories (given forkbomb>1), which checks all pairs and not just each one), and given 
+    constraint to target territories: the argmax, by total expected_conquests [] if no plan beets 
+    min_probability.
+    """
+
+    if targets is None:
+        targets = {n for n, t in game.territory_manager.territories.items() if t.owner != pid}
+
+    plans = (
+    best_conquest(game, pid, list(combo), min_probability, budget, through=targets)[1]
+    for combo in itertools.combinations(targets, forkbomb)
+    )
+
+    return max((legs for legs in plans if legs), key=lambda legs: sum(r.expected_conquests for r in legs), default=[])
+
+def best_conquest(game: GameState, pid: str, goal, min_probability: float = None,
+                  budget: int = None, through=None) -> tuple[float, list]:
+    """
+    (probability, legs) for the likeliest way pid could conquer every territory in `goal` (any iterable of names)
+    by the end of this attack phase in this `game`. Constrained to territories in `through`.
+
+    legs = list of rampages starting from ArmyDistribution of each source's army_count.
+    """
+
+###################################################################################################
+###################################################################################################
+# Helpers for individual features and feature groups 
+# (ALL FUNCS DEFINED HERE ARE ONLY USED IN THIS SECTION ITSELF, THE ABOVE SECTION AND IN THE TOP LEVEL FUNC)
+###################################################################################################
+###################################################################################################
+
+def _disruption_features(game: GameState, min_probability, search_budget, order: list, next_player: bool = False) -> list:
+    """Disruption features for every pid in `order` (list[i] belongs to order[i]). The searches run once, shared by all of them."""
+
+    continents = {c: tuple(info["territories"]) for c, info in game.territory_manager.continents.items()}
+    territories_by_owner = {name: t.owner for name, t in game.territory_manager.territories.items()}
+
+    disruption = {}
+    for c, ts in continents.items():
+        holder = territories_by_owner[ts[0]]
+        if holder is None or any(territories_by_owner[t] != holder for t in ts):
+            continue
+        # P(q takes at least one of its territories) = best over single-territory goals
+        disruption[c] = (holder, {q: max(best_conquest(game, q, [t], min_probability, search_budget)[0] for t in ts)
+                                  for q in game.players if (not game.players[q].is_eliminated) if q != holder})
+
+    features = []
+    for pid in order:
+        f = {}
+        for c in continents:  # P(we take one territory of a continent someone else holds)
+            holder, odds = disruption.get(c, (None, {}))
+            f[f"{c.lower().replace(' ', '_')}_disrupt_probability"] = odds.get(pid, 0.0) if holder != pid else 0.0
+        for c in continents:  # worst P(somebody takes one territory of a continent we hold)
+            holder, odds = disruption.get(c, (None, {}))
+            f[f"{c.lower().replace(' ', '_')}_disrupted_probability"] = max(odds.values(), default=0.0) if holder == pid else 0.0
+        if next_player:
+            i = list(game.player_order).index(pid)
+            after_us = next((q for q in list(game.player_order)[i + 1:] + list(game.player_order)[:i] if not game.players[q].is_eliminated), None) #iterator and we can rotate
+            for c in continents:  # same thing as before but only the player who moves after us
+                holder, odds = disruption.get(c, (None, {}))
+                f[f"{c.lower().replace(' ', '_')}_disrupted_probability_next_player"] = odds.get(after_us, 0.0) if holder == pid else 0.0
+        features.append(f)
+    return features
+
+def _conquer(game: GameState, pid: str, legs) -> GameState:
+    """
+    A deepcopy of game (no logs as in GameState.__deepcopy__) given (|) every leg succeeded (still rtns dists).
+    legs = [Rampage, Rampage, Rampage, Rampage, Rampage, ..., A BUNCH OF RAMPAGES] as best_conquest and best_rampage 
+    return them.
+    """
+    gamecopy = copy.deepcopy(game)
+    tm = gamecopy.territory_manager
+    already_capturing = game.get_current_player().player_id == pid and game.captured_this_turn # This turn's card is already coming
+
+    gamecopy.current_player_index = gamecopy.player_order.index(pid)
+    gamecopy.game_phase = GamePhase.ATTACK
+    gamecopy.pending_move_in = None
+    gamecopy.captured_this_turn = already_capturing or bool(legs)
+
+    losers = set() # specifically for tracking whose cards we might get to steel
+    for leg in legs:
+        tm.get_territory(leg.source).army_count = 1
+        for name in leg.path:
+            t = tm.get_territory(name)
+            if t.owner is not None:
+                losers.add(t.owner)
+                gamecopy.players[t.owner].remove_territory(name)
+            t.owner = pid
+            gamecopy.players[pid].add_territory(name)
+            t.army_count = 1
+        tm.get_territory(leg.path[-1]).army_count = leg.final.normalized()
+    for loser in losers:
+        if not gamecopy.players[loser].territories:
+            gamecopy.players[loser].is_eliminated = True
+            gamecopy.players[pid].cards.extend(gamecopy.players[loser].cards)
+            gamecopy.players[loser].cards.clear()
+    if legs and not already_capturing: # Drawn now (not at end_turn) so cards_held sees it
+        card = gamecopy.card_manager.draw_card()
+        if card:
+            gamecopy.players[pid].add_card(card)
+    return gamecopy
+
+def _mean(values: list):
+    """
+    Return the mean of a list of same-shaped feature dicts, or None if the list is empty. Helper method.
+    """
+    if not values:
+        return None
+    first = values[0]
+    if any(v is None for v in values):
+        return None
+    if isinstance(first, dict):
+        return {k: _mean([v[k] for v in values]) for k in first}
+    if isinstance(first, list):
+        return [_mean([v[i] for v in values]) for i in range(len(first))]
+    return sum(values) / len(values)
+
+def _summary(game: GameState, order: list, players: list) -> dict:
+    """The board-wide features, from the point of view of order[0] (players[i] belongs to order[i])."""
+    tm = game.territory_manager
+    features = {}
+
+    territories_by_player = [0] # Index 0 is me, so 0 means "no opponent left"
+
+    for pid in order[1:]:
+        territories_by_player.append(len(game.players[pid].territories))
+
+    features["strongest_opponent_by_territories_idx"] = np.argmax(territories_by_player)
+
+    troop_counts_by_player = [0]
+
+    for pid in order[1:]:
+        troop_counts_by_player.append(sum([ArmyDistribution.of(tm.get_territory(t).army_count).mean for t in game.players[pid].territories]))
+
+    features["strongest_opponent_by_troop_count_idx"] = np.argmax(troop_counts_by_player)
+
+    other_players = [f for f in players[1:] if not f["eliminated"]]
+    features["average_of_opponent_features"] = _mean(other_players)
+
+    return features
+
+def _feature_subset(game: GameState, order: list, min_probability: float, budget: int) -> dict:
+    """The smaller feature set used to describe hypothetical boards."""
+    disruption = _disruption_features(game, min_probability, budget, order)
+    players = [{**_base_features(game, pid), **d} for pid, d in zip(order, disruption)]
+    return {"players": players, **_summary(game, order, players)}

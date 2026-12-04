@@ -1,13 +1,15 @@
 from typing import List, Optional
 from dataclasses import dataclass
 
+from .combat import ArmyDistribution
+
 @dataclass
 class Territory:
     name: str
     continent: str
     adjacent_territories: List[str]
     owner: Optional[str] = None  # player_id
-    army_count: int = 0
+    army_count: int | ArmyDistribution = 0  # A distribution only on ephemeral copies read by features.py; game rules expect an int
     
     def is_owned_by(self, player_id: str) -> bool:
         """Check if territory is owned by the specified player."""
