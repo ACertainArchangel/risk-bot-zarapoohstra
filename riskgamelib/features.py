@@ -248,6 +248,7 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = None
 
     legs = list of rampages starting from ArmyDistribution of each source's army_count.
     """
+    THIS IS INTENTIONALLY MALFORMED SYNTAX TO CREATE AN ERROR HERE SO I CAN FIND MY WAY BACK IN THE MORNING GOODNIGHT ME!
 
 ###################################################################################################
 ###################################################################################################
