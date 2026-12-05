@@ -15,7 +15,6 @@ Missing features:
         best probability to win per continent/worst probability to lose per continent (replaces the current global best/worst).
 
         best_rampage_expected_conquests (expected conquests for best rampage path)
-        best_rampage_completion_probability
 
         enemy_rampage_expected_conquests (max of expected conquests for best rampage path of any enemy acting maliciously against you specifically)
 

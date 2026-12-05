@@ -1,7 +1,6 @@
 # Import-ant stuff
 
 import copy
-import math
 import numpy as np
 
 from .game.combat import ArmyDistribution # Army counts may be ints or distributions; read them through ArmyDistribution.of(...)
@@ -10,15 +9,23 @@ from .game.player import Player
 
 import itertools
 
+from itertools import chain, combinations
+
+from math import prod
+
 def board_features(game, order: list, min_probability: float = 0.01,
-                   search_budget: int = 4000) -> dict:
-    """The whole enchilada: board-wide features, player features, and hypothetical feature subsets for each player after their best rampage and after each continent sweep."""
+                   search_budget: int = 4000, scenario_probability: float = 0.1) -> dict:
+    """
+    The whole enchilada: board-wide features, player features, and hypothetical feature subsets for each player after their best rampage and after each continent sweep.
+    min_probability prunes legs in the searches; scenario_probability is the least P(whole plan happens) for the post-rampage board.
+    """
 
     if isinstance(order[0], Player):
         order = list(map(lambda p: p.player_id, order))
 
     f = {}
-    f["players"] = player_features(game, order, min_probability=min_probability, search_budget=search_budget)
+    f["players"] = player_features(game, order, min_probability=min_probability, search_budget=search_budget,
+                                   scenario_probability=scenario_probability)
     f.update(_summary(game, order, f["players"]))
 
     return f
@@ -133,7 +140,7 @@ def _features_from_player(game, player):
     return features
 
 def player_features(game: GameState, players_in_order, min_probability: float = 0.01,
-                   search_budget: int = 4000) -> list:
+                   search_budget: int = 4000, scenario_probability: float = 0.1) -> list:
     players = []
     eliminated = {pid: p.is_eliminated for pid, p in game.players.items()}
     alive = [pid for pid in list(game.player_order) if not eliminated[pid]] # Ah ah ah ah stayin' alive, stayin' alive. Ah ah ah ah stayin' alIIIIIIIIIiIiIIIIIIIIIIIIIiIiIIIIIIIIIIIIIIIiiiiiiiiiive.
@@ -148,7 +155,6 @@ def player_features(game: GameState, players_in_order, min_probability: float = 
         rampage = best_rampage(game, pid, min_probability=min_probability, budget=search_budget)
 
         f["best_rampage_expected_conquests"] = sum(r.expected_conquests for r in rampage)
-        f["best_rampage_completion_probability"] = math.prod(r.completion_probability for r in rampage) if rampage else 0.0 # Legs are independent; prod([]) is 1
 
         mine = frozenset(game.players[pid].territories)
         threats = [best_rampage(game, enemy, targets=mine, min_probability=min_probability, budget=search_budget)
@@ -164,7 +170,14 @@ def player_features(game: GameState, players_in_order, min_probability: float = 
 
         for c in continents:
             f[f"post_{c.lower().replace(' ', '_')}_rampage_feature_subset"] = _feature_subset(_conquer(game, pid, sweeps[c][1]), players_in_order, min_probability, search_budget)
-        f["post_own_optimal_rampage_feature_subset"] = _feature_subset(_conquer(game, pid, rampage),
+        # The hypothetical board assumes every leg completed, so use the best plan that fully happens with P >= scenario_probability.
+        # The unconstrained rampage (used for best_rampage_expected_conquests) is reused when it already qualifies.
+        if prod(r.completion_probability for r in rampage) >= scenario_probability:
+            scenario = rampage
+        else:
+            scenario = best_rampage(game, pid, min_probability=min_probability, budget=search_budget,
+                                    scenario_probability=scenario_probability)
+        f["post_own_optimal_rampage_feature_subset"] = _feature_subset(_conquer(game, pid, scenario),
                                                                        players_in_order, min_probability, search_budget)
 
         players.append(f)
@@ -213,42 +226,153 @@ def _base_features(game: GameState, pid: str):
 # Conquest table, ArmyDistribution and .attack live in game/combat.py so GameState can hold distributions.
 
 from typing import Optional, NamedTuple
+from dataclasses import dataclass
 
-class Rampage(NamedTuple): # One spearhead's run; also each leg of a best_conquest plan
-    source: str                    # the territory the spearhead formation starts on
-    path: tuple                    # territories conquered, in order
-    expected_conquests: float      # sum over the path of P(conquering it up to there)
-    completion_probability: float  # P(conquering the whole path)
-    final: ArmyDistribution        # armies moved into path[-1]; mass = completion_probability
+class Rampage(NamedTuple):              # One spearhead's run; also each leg of a best_conquest plan
+    source: str                        # the territory the spearhead formation starts on
+    path: tuple                       # territories conquered, in order. Tuple if frozen list if still being generated.
+    expected_conquests: float        # sum over the path of P(conquering it up to there)
+    completion_probability: float     # P(conquering the whole path)
+    dist: ArmyDistribution             # armies moved into path[-1]; mass = completion_probability
+
+@dataclass(slots=True)
+class RampageGenerating:
+    source: str
+    path: list[str] | tuple[str, ...]
+    expected_conquests: float
+    completion_probability: float
+    dist: ArmyDistribution
+    ready_to_end: bool
+    def freeze(self) -> Rampage:
+        return Rampage(
+            source=self.source,
+            path=tuple(self.path),
+            expected_conquests=self.expected_conquests,
+            completion_probability=self.completion_probability,
+            dist=self.dist,
+        )
+    def evolve(self, terr):
+        self.path.append(terr.name)
+        self.dist = self.dist.attack(terr.army_count)
+        self.completion_probability = sum(self.dist)
+        self.expected_conquests += self.dist.sum()
+        
+
+
 
 def best_rampage(game: GameState, pid: str, targets=None, min_probability: float = None,
-                 budget: int = None, forkbomb=1) -> list[Rampage]:
+                 budget: int = None, scenario_probability: float = 0.0) -> list[Rampage]:
     """
-    Most expected conquests of any best run at any given opponent teritory or set of opponent 
-    territories (given forkbomb>1), which checks all pairs and not just each one), and given 
-    constraint to target territories: the argmax, by total expected_conquests [] if no plan beets 
-    min_probability.
+    Most expected conquests of any best run at any given opponent teritory or set of opponent
+    territories (given forkbomb>1), which checks all pairs and not just each one), and given
+    constraint to target territories: the argmax, by total expected_conquests [] if no plan beets
+    min_probability. Only plans whose legs all complete with probability >= scenario_probability count.
     """
 
     if targets is None:
         targets = {n for n, t in game.territory_manager.territories.items() if t.owner != pid}
 
     plans = (
-    best_conquest(game, pid, list(combo), min_probability, budget, through=targets)[1]
-    for combo in itertools.combinations(targets, forkbomb)
+    best_conquest(game, pid, [goal], min_probability, budget, through=targets, mode="Ambition",
+                  scenario_probability=scenario_probability)[1]
+    for goal in targets
     )
 
     return max((legs for legs in plans if legs), key=lambda legs: sum(r.expected_conquests for r in legs), default=[])
 
-def best_conquest(game: GameState, pid: str, goal, min_probability: float = None,
-                  budget: int = None, through=None) -> tuple[float, list]:
+def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
+                  budget: int = None, through=None, mode="Precision",
+                  scenario_probability: float = 0.0) -> tuple[float, list]:
     """
     (probability, legs) for the likeliest way pid could conquer every territory in `goal` (any iterable of names)
     by the end of this attack phase in this `game`. Constrained to territories in `through`.
 
     legs = list of rampages starting from ArmyDistribution of each source's army_count.
+
+    `budget` unused for now until we institude some other limiting factor on search but for now it seems most dope.
+
+    `mode` = "Precision" --> Rank by probability
+    `mode` = "Ambition" --> Rank by expected conquests
+
+    `min_probability` prunes each leg during the search (a leg stops growing once its completion probability drops below it).
+    `scenario_probability` filters whole plans: P(every leg completes) = prod of completion probabilities must be >= it.
     """
-    THIS IS INTENTIONALLY MALFORMED SYNTAX TO CREATE AN ERROR HERE SO I CAN FIND MY WAY BACK IN THE MORNING GOODNIGHT ME!
+
+    tm = game.territory_manager
+
+    if not goal: return (1.0, [])
+    if all(tm.get_territory(goalter).is_owned_by(pid) for goalter in goal): return (1.0, [])
+
+    goal = [ter for ter in goal if not tm.get_territory(ter).owner==pid]
+
+    if through is None:
+        graph = {t:tm.get_territory(t).adjacent_territories for t in tm.territories if tm.get_territory(t).owner!=pid}
+    else:
+        for t in through:
+            assert tm.get_territory(t).owner != pid, "You can't go through your own territories."
+        graph = {t:tm.get_territory(t).adjacent_territories for t in through if tm.get_territory(t).owner!=pid}
+
+    touched_by_graph = set(graph) | set(itertools.chain.from_iterable(graph.values()))
+    my_borders = [t for t in touched_by_graph if tm.get_territory(t).owner==pid]
+
+    legs_so_far = [RampageGenerating(
+        source = t,
+        path = [t],
+        expected_conquests = 0,
+        completion_probability = 1,
+        dist = ArmyDistribution.of(tm.get_territory(t).army_count),
+        ready_to_end = False
+    ) for t in my_borders]
+
+    while np.any([not leg.ready_to_end for leg in legs_so_far]):
+        for leg in legs_so_far:
+            if not leg.ready_to_end:
+                targets = [t for t in tm.get_territory(leg.path[-1]).adjacent_territories if t not in leg.path and t in graph]
+                if targets:
+                    for target_ter in targets: # Yea it's O(e^n) I know
+                        new_leg = copy.deepcopy(leg)
+                        new_leg.evolve(tm.get_territory(target_ter))
+                        if sum(new_leg.dist)>=min_probability:
+                            if np.all([goal_ter in new_leg.path for goal_ter in goal]):
+                                new_leg.ready_to_end = True
+                            legs_so_far.append(new_leg)     
+                leg.ready_to_end = True
+
+    legs = legs_so_far
+
+    #https://stackoverflow.com/questions/13572559/find-in-python-combinations-of-mutually-exclusive-sets-from-a-lists-elements
+    inters = [
+        (leg, leg.path[1:])
+        for leg in legs
+        if len(leg.path) > 1
+    ]
+
+    results = [
+        [leg for leg, _ in combo]
+        for r in range(1, len(inters) + 1)
+        for combo in combinations(inters, r)
+        for names in [[name for _, path in combo for name in path]]
+        if all(goal_ter in names for goal_ter in goal)
+        and len(set(names)) == len(names)
+        and len({leg.source for leg, _ in combo}) == len(combo) # This is the longest comprehention I have ever written in my entire coding career
+        and prod(leg.completion_probability for leg, _ in combo) >= scenario_probability # The whole plan happens with at least this probability
+    ]
+
+    diddly_squat = None
+
+    if mode == "Precision":
+        key = lambda x: prod(leg.completion_probability for leg in x) 
+    elif mode == "Ambition":
+        key = lambda x: sum(leg.expected_conquests for leg in x) 
+
+    best = max(results, key=key, default=diddly_squat)
+
+    if best is None: return (0.0, [])
+
+    prob = prod(leg.completion_probability for leg in best)
+
+    return (prob, best)
+               
 
 ###################################################################################################
 ###################################################################################################
@@ -307,6 +431,7 @@ def _conquer(game: GameState, pid: str, legs) -> GameState:
 
     losers = set() # specifically for tracking whose cards we might get to steel
     for leg in legs:
+        leg.path.insert(0, leg.source)
         tm.get_territory(leg.source).army_count = 1
         for name in leg.path:
             t = tm.get_territory(name)
@@ -316,7 +441,7 @@ def _conquer(game: GameState, pid: str, legs) -> GameState:
             t.owner = pid
             gamecopy.players[pid].add_territory(name)
             t.army_count = 1
-        tm.get_territory(leg.path[-1]).army_count = leg.final.normalized()
+        tm.get_territory(leg.path[-1]).army_count = leg.dist.normalized()
     for loser in losers:
         if not gamecopy.players[loser].territories:
             gamecopy.players[loser].is_eliminated = True

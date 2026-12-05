@@ -303,3 +303,4 @@ class ArmyDistribution(np.ndarray):
         for idx in np.flatnonzero(d): # A point mass is one pass
             proba += d[idx] * (a @ table[:a.size, min(idx, table.cap), 1:a.size + 1])  # left with k in the old territory -> k - 1 move in
         return proba.view(ArmyDistribution)
+
