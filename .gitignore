@@ -4,3 +4,4 @@
 /riskgamelib.egg-info/*
 riskgamelib.egg-info/
 *.\?.py
+old/*
