@@ -26,6 +26,16 @@
   .message.error { background: #fdecea; color: #a12a1f; }
   .cards { margin-top: 10px; color: #4a5867; }
   .toggle.dev { color: #a12a1f; font-weight: 700; margin-top: 4px; }
+  .chat { height: 200px; overflow-y: auto; font-size: 13px; margin-bottom: 8px; }
+  .chat div { padding: 2px 0; overflow-wrap: anywhere; }
+  .chat .who { font-weight: 700; }
+  .chat .when { color: #8a96a3; font-size: 11px; margin-left: 4px; }
+  .chat .empty { color: #8a96a3; font-style: italic; }
+  .chat .dm { font-style: italic; background: #f3eefb; border-left: 3px solid #8e6cc7; padding-left: 6px; margin: 2px 0; border-radius: 3px; cursor: pointer; }
+  .chat .dm .private { color: #6b4fa3; font-weight: 400; }
+  .chat-form { display: flex; gap: 6px; }
+  .chat-form input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid #c5ced6; border-radius: 6px; }
+  .chat-form select { max-width: 120px; font: inherit; padding: 4px 4px; border: 1px solid #c5ced6; border-radius: 6px; background: #fff; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -43,6 +53,15 @@
       <label class="toggle dev"><input type="checkbox" id="reveal"> DEVELOPERS ONLY! No cheating! See other players' cards</label>
     </div>
     <div class="panel">
+      <h2>Table talk</h2>
+      <div class="chat" id="chat"><div class="empty">No messages yet. Say hi, make threats, propose alliances…</div></div>
+      <form class="chat-form" id="chat-form" autocomplete="off">
+        <select id="chat-to" title="Who sees this message"><option value="">Everyone</option></select>
+        <input id="chat-input" maxlength="500" placeholder="Message everyone (works any time)">
+        <button type="submit">Send</button>
+      </form>
+    </div>
+    <div class="panel">
       <h2>Move log</h2>
       <div class="log" id="log"></div>
     </div>
@@ -57,6 +76,8 @@ let lastAttack = null;  // [from, to], so "Attack again" can repeat it
 let controlsKey = "";   // the buttons are only rebuilt when this changes, so numbers you type survive polling
 let lastLog = "";       // only redraw the log when it changed
 let lastPhase = "";     // selection is cleared whenever the phase or turn changes
+let chatSince = 0;      // id of the last chat message shown; /state only sends newer ones
+let playersKey = "";    // the recipient picker is only rebuilt when the player list changes
 
 const $ = id => document.getElementById(id);
 
@@ -64,7 +85,7 @@ const $ = id => document.getElementById(id);
 
 async function poll() {
   try {
-    const query = `hover=${$("tooltips").checked ? 1 : 0}&reveal=${$("reveal").checked ? 1 : 0}`;
+    const query = `hover=${$("tooltips").checked ? 1 : 0}&reveal=${$("reveal").checked ? 1 : 0}&chat_since=${chatSince}`;
     state = await (await fetch(`/state?${query}`)).json();
   } catch {
     $("status").textContent = "Lost connection to the game (is the Python script still running?)";
@@ -74,6 +95,8 @@ async function poll() {
     $("map").srcdoc = state.map;
     lastMap = state.map;
   }
+  updateRecipients(state.players || []);
+  appendChat(state.chat || []);
   render();
 }
 
@@ -86,6 +109,26 @@ async function send(action) {
   showMessage(result.message, !result.ok);
   await poll();
 }
+
+// Chat goes straight to Python (not queued behind your turn), so it works while the bots are moving
+$("chat-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const text = $("chat-input").value.trim();
+  if (!text) return;
+  const to = $("chat-to").value || null;  // null = everyone, else a player id (private message)
+  try {
+    const result = await (await fetch("/chat", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({text, to}),
+    })).json();
+    if (!result.ok) return showMessage(result.message, true);
+    $("chat-input").value = "";
+  } catch {
+    return showMessage("Couldn't send the message (is the Python script still running?)", true);
+  }
+  await poll();  // show it right away instead of on the next tick
+});
 
 // Remember the tooltip choice in this browser (storage can be blocked, so it's optional)
 try { $("tooltips").checked = localStorage.getItem("tooltips") !== "off"; } catch {}
@@ -151,6 +194,80 @@ function renderLog(lines) {
     if (line.startsWith("Turn ")) div.className = "turn";
     return div;
   }));
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+// "Everyone" plus each other player, in their map colour
+function updateRecipients(players) {
+  const key = JSON.stringify(players);
+  if (key === playersKey) return;
+  playersKey = key;
+  const select = $("chat-to"), chosen = select.value;
+  const everyone = new Option("Everyone", "");
+  select.replaceChildren(everyone, ...players.map(p => {
+    const option = new Option(p.name + (p.eliminated ? " (out)" : ""), p.id);
+    option.style.color = p.color;
+    return option;
+  }));
+  select.value = players.some(p => p.id === chosen) ? chosen : "";
+  styleRecipient();
+}
+
+function styleRecipient() {
+  const select = $("chat-to");
+  const p = (state && state.players || []).find(p => p.id === select.value);
+  select.style.color = p ? p.color : "";
+  $("chat-input").placeholder = p ? `Private message to ${p.name} (only they see it)` : "Message everyone (works any time)";
+}
+$("chat-to").addEventListener("change", styleRecipient);
+
+function chooseRecipient(id) {
+  if (![...$("chat-to").options].some(o => o.value === id)) return;
+  $("chat-to").value = id;
+  styleRecipient();
+  $("chat-input").focus();
+}
+
+function nameSpan(name, color) {
+  const span = document.createElement("span");
+  span.className = "who";
+  span.style.color = color;
+  span.textContent = name;
+  return span;
+}
+
+function appendChat(messages) {
+  // Overlapping polls can return the same message twice, so only take ids we haven't shown
+  messages = messages.filter(m => m.id > chatSince);
+  if (!messages.length) return;
+  chatSince = messages[messages.length - 1].id;
+  const box = $("chat");
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  box.querySelector(".empty")?.remove();
+  const meId = state && state.me_id;
+  for (const m of messages) {
+    const div = document.createElement("div");
+    const mine = m.player_id === meId;
+    const when = document.createElement("span");
+    when.className = "when";
+    when.textContent = `turn ${m.turn} · ${m.timestamp.slice(11, 16)}`;
+    when.title = m.timestamp;
+    if (m.to) {  // private: "You → Alice (private)" or "Bob → you (private)"; click it to reply privately
+      div.className = "dm";
+      const tag = document.createElement("span");
+      tag.className = "private";
+      tag.textContent = " (private)";
+      const sender = mine ? nameSpan("You", m.color) : nameSpan(m.name, m.color);
+      const recipient = m.to === meId ? nameSpan("you", m.to_color) : nameSpan(m.to_name, m.to_color);
+      div.append(sender, " → ", recipient, tag, `: ${m.text}`, when);
+      const other = mine ? m.to : m.player_id;
+      div.title = "Click to reply privately";
+      div.addEventListener("click", () => chooseRecipient(other));
+    } else {
+      div.append(nameSpan(m.name + (mine ? " (you)" : ""), m.color), `: ${m.text}`, when);
+    }
+    box.append(div);
+  }
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 

@@ -263,6 +263,10 @@ class ArmyDistribution(np.ndarray):
             return ufunc.reduce(*(np.asarray(x) for x in inputs), **kwargs)
         raise TypeError(f"ArmyDistribution doesn't do arithmetic ({ufunc.__name__}); use .mean, .attack, .normalized() or .sum()")
 
+    def sum(self, *args, **kwargs):
+        """Total mass. Same as ndarray.sum, minus the __array_ufunc__ detour (the searches call it a lot)."""
+        return np.asarray(self).sum(*args, **kwargs)
+
     def __repr__(self):
         return f"ArmyDistribution({np.asarray(self)!r})"
     __str__ = __repr__ # ndarray's printing runs ufuncs
@@ -296,11 +300,28 @@ class ArmyDistribution(np.ndarray):
         then moves in all but one. Returns the distribution of armies moved into the conquered territory; its mass is
         P(conquest) (lost mass = failure). A distribution of defenders is the probability weighted sum over its counts.
         """
-        assert self.size <= table.cap # If this breaks just bump the cap. Only a troll would have more than 255 armies in a territory.
+        # Stacks past the table's cap (random agents do build 255+ stacks in long games): the extra armies ride along.
+        # A stack of v > cap fights as a cap-stack and the v - cap extras move in with it. That's exact unless the
+        # cap-stack itself would be worn below 4 armies, i.e. only against ~200+ defenders. Defenders past the cap
+        # are read as cap defenders. Growing the table instead costs (cap+1)^3 floats: 134 MB already at 255.
+        # The searches call this ~10^5 times per feature dump, so int defenders skip building a distribution.
         a = np.asarray(self)
-        d = np.asarray(ArmyDistribution.of(defenders))
+        T = table.table
+        cap = table.cap
+        if isinstance(defenders, ArmyDistribution):
+            d = np.asarray(defenders)
+            rows = [(min(int(idx), cap), d[idx]) for idx in np.flatnonzero(d)]
+        else:
+            rows = [(min(int(defenders), cap), 1.0)] # A point mass is one pass
+        head = min(a.size, cap)                      # attacker counts the table covers directly
         proba = np.zeros(a.size)
-        for idx in np.flatnonzero(d): # A point mass is one pass
-            proba += d[idx] * (a @ table[:a.size, min(idx, table.cap), 1:a.size + 1])  # left with k in the old territory -> k - 1 move in
+        for row, weight in rows:
+            moved = a[:head] @ T[:head, row, 1:head + 1]  # left with k in the old territory -> k - 1 move in
+            proba[:head] += moved if weight == 1.0 else weight * moved
+        if a.size > cap:
+            for v in np.flatnonzero(a[head:]) + head: # attacker counts >= cap (usually none)
+                extra = v - cap
+                for row, weight in rows:
+                    proba[extra:extra + cap] += weight * a[v] * T[cap, row, 1:cap + 1]
         return proba.view(ArmyDistribution)
 

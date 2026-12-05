@@ -7,9 +7,8 @@ from .game.combat import ArmyDistribution # Army counts may be ints or distribut
 from .game.game_state import GameState, GamePhase
 from .game.player import Player
 
+import heapq
 import itertools
-
-from itertools import chain, combinations
 
 from math import prod
 
@@ -251,34 +250,29 @@ class RampageGenerating:
             completion_probability=self.completion_probability,
             dist=self.dist,
         )
-    def evolve(self, terr):
-        self.path.append(terr.name)
-        self.dist = self.dist.attack(terr.army_count)
-        self.completion_probability = sum(self.dist)
-        self.expected_conquests += self.dist.sum()
-        
+    def evolve(self, terr) -> "RampageGenerating":
+        """A new leg: this one, then conquering terr. Built directly (no deepcopy) since the searches make a lot of them."""
+        dist = self.dist.attack(terr.army_count)
+        p = float(dist.sum())
+        return RampageGenerating(self.source, self.path + [terr.name], self.expected_conquests + p, p, dist, False)
+
 
 
 
 def best_rampage(game: GameState, pid: str, targets=None, min_probability: float = None,
                  budget: int = None, scenario_probability: float = 0.0) -> list[Rampage]:
     """
-    Most expected conquests of any best run at any given opponent teritory or set of opponent
-    territories (given forkbomb>1), which checks all pairs and not just each one), and given
-    constraint to target territories: the argmax, by total expected_conquests [] if no plan beets
-    min_probability. Only plans whose legs all complete with probability >= scenario_probability count.
+    The global optimal attack through `targets` (default: every territory pid doesn't own): the set of legs (one per
+    source, no shared territories) with the most total expected conquests, [] if no leg beats min_probability.
+    Only plans whose legs all complete with probability >= scenario_probability count.
+    One goal-free Ambition search: the best plan containing T, maximised over every T, is just the best plan.
     """
 
     if targets is None:
         targets = {n for n, t in game.territory_manager.territories.items() if t.owner != pid}
 
-    plans = (
-    best_conquest(game, pid, [goal], min_probability, budget, through=targets, mode="Ambition",
-                  scenario_probability=scenario_probability)[1]
-    for goal in targets
-    )
-
-    return max((legs for legs in plans if legs), key=lambda legs: sum(r.expected_conquests for r in legs), default=[])
+    return best_conquest(game, pid, [], min_probability, budget, through=targets, mode="Ambition",
+                         scenario_probability=scenario_probability)[1]
 
 def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
                   budget: int = None, through=None, mode="Precision",
@@ -289,10 +283,12 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
 
     legs = list of rampages starting from ArmyDistribution of each source's army_count.
 
-    `budget` unused for now until we institude some other limiting factor on search but for now it seems most dope.
+    `budget` caps the branch and bound's nodes (None = no cap); past it the best plan found so far is returned.
+    It also caps the legs listed at `budget`; past that a beam search picks the legs (big stacks on open boards).
 
     `mode` = "Precision" --> Rank by probability
     `mode` = "Ambition" --> Rank by expected conquests
+    `mode` = "Any" --> (P, [leg]) for the likeliest single leg that takes at least one territory of `goal`
 
     `min_probability` prunes each leg during the search (a leg stops growing once its completion probability drops below it).
     `scenario_probability` filters whole plans: P(every leg completes) = prod of completion probabilities must be >= it.
@@ -300,8 +296,11 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
 
     tm = game.territory_manager
 
-    if not goal: return (1.0, [])
-    if all(tm.get_territory(goalter).is_owned_by(pid) for goalter in goal): return (1.0, [])
+    if mode not in ("Precision", "Ambition", "Any"):
+        raise ValueError(f"mode must be 'Precision', 'Ambition' or 'Any', not {mode!r}")
+
+    # Nothing left to conquer is a sure thing in Precision; Ambition still wants the best attack (an empty goal = no constraint).
+    if mode == "Precision" and all(tm.get_territory(goalter).is_owned_by(pid) for goalter in goal): return (1.0, [])
 
     goal = [ter for ter in goal if not tm.get_territory(ter).owner==pid]
 
@@ -315,7 +314,7 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
     touched_by_graph = set(graph) | set(itertools.chain.from_iterable(graph.values()))
     my_borders = [t for t in touched_by_graph if tm.get_territory(t).owner==pid]
 
-    legs_so_far = [RampageGenerating(
+    seeds = [RampageGenerating(
         source = t,
         path = [t],
         expected_conquests = 0,
@@ -324,54 +323,206 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
         ready_to_end = False
     ) for t in my_borders]
 
-    while np.any([not leg.ready_to_end for leg in legs_so_far]):
-        for leg in legs_so_far:
-            if not leg.ready_to_end:
-                targets = [t for t in tm.get_territory(leg.path[-1]).adjacent_territories if t not in leg.path and t in graph]
-                if targets:
-                    for target_ter in targets: # Yea it's O(e^n) I know
-                        new_leg = copy.deepcopy(leg)
-                        new_leg.evolve(tm.get_territory(target_ter))
-                        if sum(new_leg.dist)>=min_probability:
-                            if np.all([goal_ter in new_leg.path for goal_ter in goal]):
-                                new_leg.ready_to_end = True
-                            legs_so_far.append(new_leg)     
-                leg.ready_to_end = True
+    # A plan is never likelier than any one of its legs, so legs under scenario_probability can't be in a valid plan.
+    floor = max(min_probability or 0.0, scenario_probability)
 
-    legs = legs_so_far
+    # Dominance pruning. Leg A beats leg B (same source, same end territory, same goal territories taken) when A took a
+    # subset of B's territories and is at least as likely to still have >= k armies for every k: A blocks less, can
+    # go everywhere B can go next, and more attackers never lower the odds of a conquest (checked on the conquest
+    # table), so B can never be in a better plan. That kills the many orderings of one set a big stack can take, and
+    # the detours. Ambition skips it: the same set taken in another order has different expected conquests, and
+    # checking for a leg that also has at least as many costs more than it prunes.
+    ambition = mode == "Ambition"
+    goal_terr = frozenset(goal)
+    kept = {} # (source, end, goal territories taken) -> [(conquered set, tail)] of the non-dominated legs, tail[k] = P(>= k armies)
+    def dominated(leg):
+        conquered = frozenset(leg.path[1:])
+        tail = np.cumsum(np.asarray(leg.dist)[::-1])[::-1]
+        others = kept.setdefault((leg.source, leg.path[-1], conquered & goal_terr), [])
+        for o_set, o_tail in others:
+            if o_set <= conquered and (o_tail >= tail - 1e-12).all():
+                return True
+        others[:] = [o for o in others if not (conquered <= o[0] and (tail >= o[1] - 1e-12).all())]
+        others.append((conquered, tail))
+        return False
 
-    #https://stackoverflow.com/questions/13572559/find-in-python-combinations-of-mutually-exclusive-sets-from-a-lists-elements
-    inters = [
-        (leg, leg.path[1:])
-        for leg in legs
-        if len(leg.path) > 1
-    ]
+    def children(leg):
+        for name in tm.get_territory(leg.path[-1]).adjacent_territories:
+            if name in graph and name not in leg.path:
+                child = leg.evolve(tm.get_territory(name))
+                if child.completion_probability >= floor and (ambition or not dominated(child)):
+                    yield child
 
-    results = [
-        [leg for leg, _ in combo]
-        for r in range(1, len(inters) + 1)
-        for combo in combinations(inters, r)
-        for names in [[name for _, path in combo for name in path]]
-        if all(goal_ter in names for goal_ter in goal)
-        and len(set(names)) == len(names)
-        and len({leg.source for leg, _ in combo}) == len(combo) # This is the longest comprehention I have ever written in my entire coding career
-        and prod(leg.completion_probability for leg, _ in combo) >= scenario_probability # The whole plan happens with at least this probability
-    ]
+    # Big stacks on an open board have astronomically many legs (a 37-stack next to 1-army territories: minutes, and a
+    # worker ran out of memory), so with a budget every search is capped at max_legs legs. Below the cap everything is
+    # exact; past it the listing falls back to a beam search (see list_legs).
+    max_legs = budget # Real boards stay far below this; late-game 100+ stacks blow past it (exact listing up to here is wasted work)
 
-    diddly_squat = None
+    # One target (or "at least one of these"): best-first search. A leg only gets less likely as it grows, so always
+    # growing the likeliest leg means the first leg to land on a target is the likeliest way there. Stops early.
+    # Past the cap the targets are out of reach in practice: (0.0, []).
+    if mode == "Any" or (mode == "Precision" and len(goal) == 1):
+        if not goal: return (0.0, [])
+        targets = set(goal)
+        heap = [(-1.0, i, leg) for i, leg in enumerate(seeds)]
+        tiebreak = len(heap) # Legs aren't comparable; this keeps the heap from trying
+        while heap and (max_legs is None or tiebreak <= max_legs):
+            neg_p, _, leg = heapq.heappop(heap)
+            if len(leg.path) > 1 and leg.path[-1] in targets:
+                return (-neg_p, [leg])
+            for child in children(leg):
+                heapq.heappush(heap, (-child.completion_probability, tiebreak, child))
+                tiebreak += 1
+        return (0.0, [])
+
+    # Otherwise list every leg (depth first). Past full coverage a Precision leg only gets less likely, so it stops
+    # there; an Ambition leg keeps conquering.
+    goal_set = set(goal)
+    stops = (lambda leg: goal_set <= set(leg.path)) if mode == "Precision" else (lambda leg: False)
+    if ambition:
+        score = lambda leg: leg.expected_conquests
+    else:
+        score = lambda leg: (len(goal_set.intersection(leg.path)), leg.completion_probability)
+
+    overflowed = False # A lower floor only lists more legs, so once over the cap, go straight to the beam
+
+    def list_legs(beam_width: int = 64):
+        nonlocal overflowed
+        kept.clear()
+        legs = []
+        stack = [] if overflowed else list(seeds)
+        while stack and (max_legs is None or len(legs) <= max_legs):
+            leg = stack.pop()
+            for child in children(leg):
+                legs.append(child)
+                if not stops(child):
+                    stack.append(child)
+        if not stack and not overflowed:
+            return legs
+        overflowed = True
+        # Too many: beam search instead. Per source and per path length keep the beam_width best legs (Ambition: most
+        # expected conquests; Precision: most goal territories, then likeliest) and only grow those. Deterministic,
+        # and it still reaches the long marches a big stack can make, which a truncated listing would miss.
+        kept.clear()
+        legs = []
+        for seed in seeds:
+            frontier = [seed]
+            while frontier:
+                grown = [child for leg in frontier for child in children(leg)]
+                legs.extend(grown)
+                grown = [leg for leg in grown if not stops(leg)]
+                grown.sort(key=score, reverse=True)
+                frontier = grown[:beam_width]
+        return legs
+
+    # Branch and bound instead of trying every subset of legs. A plan picks at most one leg per source (a stack
+    # marches once), legs may not share territories, the goal must end up covered, and the whole plan must happen
+    # with P >= scenario_probability. `budget` caps the search nodes; when it runs out we keep the best plan so far.
+    def by_source_of(legs):
+        by_source = {}
+        for leg in legs:
+            if len(leg.path) > 1:
+                by_source.setdefault(leg.source, []).append((leg, frozenset(leg.path[1:])))
+        return by_source
+    goal = frozenset(goal)
+    nodes = 0
+    best = None
 
     if mode == "Precision":
-        key = lambda x: prod(leg.completion_probability for leg in x) 
-    elif mode == "Ambition":
-        key = lambda x: sum(leg.expected_conquests for leg in x) 
+        # Every extra leg multiplies the probability down, so only branch on legs covering the next uncovered goal
+        # territory. Candidates are grouped by source (a used source is skipped whole: with a big stack nearly every leg
+        # is its) and sorted likeliest first, so the first one that can't beat the best ends the source, and the
+        # first source whose best can't ends the node. `budget` caps nodes; candidates looked at are capped at 50x.
+        best_p = 0.0
 
-    best = max(results, key=key, default=diddly_squat)
+        def cover(uncovered, used_sources, used_terr, p, plan):
+            nonlocal best, best_p, nodes, scans
+            nodes += 1
+            if not uncovered:
+                best, best_p = list(plan), p # Only reachable if p beats best_p: checked before descending
+                return
+            g = min(uncovered, key=lambda g: count[g]) # Most constrained territory first
+            for source, cands in containing[g]:
+                if source in used_sources:
+                    continue
+                for i, (leg, terr) in enumerate(cands):
+                    q = p * leg.completion_probability
+                    if q < scenario_probability or (best is not None and q <= best_p):
+                        if i == 0:
+                            return # Sources are sorted by their likeliest leg: no later one can do better either
+                        break
+                    if budget is not None and (nodes >= budget or scans >= 50 * budget):
+                        return
+                    scans += 1
+                    if terr & used_terr:
+                        continue
+                    plan.append(leg)
+                    cover(uncovered - terr, used_sources | {source}, used_terr | terr, q, plan)
+                    plan.pop()
+
+        # Floors from high to low: listing only legs with P >= f is cheap when f is high, and a plan found there with
+        # P >= f is optimal (a likelier plan's legs are each at least that likely, so they were all listed). Only
+        # boards where nothing likely exists pay for the full listing at the real floor.
+        base = floor
+        for level in [f for f in (0.5, 0.125, 0.03) if f > base] + [base]:
+            floor = level
+            by_source = by_source_of(list_legs())
+            containing, count = {}, {}
+            for g in goal:
+                groups = []
+                for source, ls in by_source.items():
+                    cands = sorted(((leg, terr) for leg, terr in ls if g in terr), key=lambda lt: -lt[0].completion_probability)
+                    if cands:
+                        groups.append((source, cands))
+                groups.sort(key=lambda sc: -sc[1][0][0].completion_probability)
+                containing[g] = groups
+                count[g] = sum(len(c) for _, c in groups)
+            best, best_p, nodes, scans = None, 0.0, 0, 0
+            cover(goal, frozenset(), frozenset(), 1.0, [])
+            if best is not None and best_p >= floor:
+                break
+
+    else:
+        # Any compatible set of legs may march together; maximise total expected conquests. Each source either sends
+        # one of its legs or stays home. Strongest sources and legs go first so good plans turn up early, and a
+        # branch dies once even its best case (every remaining source's best leg) can't beat the best plan found.
+        by_source = by_source_of(list_legs())
+        options = sorted((sorted(ls, key=lambda lt: -lt[0].expected_conquests) for ls in by_source.values()),
+                         key=lambda ls: -ls[0][0].expected_conquests)
+        n = len(options)
+        rest = [0.0] * (n + 1)          # rest[i] = upper bound on expected conquests from sources i onwards
+        reach = [frozenset()] * (n + 1) # reach[i] = every territory sources i onwards could still cover
+        for i in range(n - 1, -1, -1):
+            rest[i] = rest[i + 1] + options[i][0][0].expected_conquests
+            reach[i] = reach[i + 1].union(*(terr for _, terr in options[i]))
+        best_ec = -1.0
+
+        def march(i, uncovered, used_terr, p, ec, plan):
+            nonlocal best, best_ec, nodes
+            nodes += 1
+            if ec + rest[i] <= best_ec or not uncovered <= reach[i]:
+                return
+            if i == n:
+                best, best_ec = list(plan), ec # The bound check above guarantees ec > best_ec here
+                return
+            if budget is not None and nodes >= budget:
+                return
+            for leg, terr in options[i]:
+                if ec + leg.expected_conquests + rest[i + 1] <= best_ec:
+                    break # Sorted by expected conquests: no later leg of this source can do better
+                q = p * leg.completion_probability
+                if q < scenario_probability or terr & used_terr:
+                    continue
+                plan.append(leg)
+                march(i + 1, uncovered - terr, used_terr | terr, q, ec + leg.expected_conquests, plan)
+                plan.pop()
+            march(i + 1, uncovered, used_terr, p, ec, plan) # This source stays home
+
+        march(0, goal, frozenset(), 1.0, 0.0, [])
 
     if best is None: return (0.0, [])
 
-    prob = prod(leg.completion_probability for leg in best)
-
-    return (prob, best)
+    return (prod(leg.completion_probability for leg in best), best)
                
 
 ###################################################################################################
@@ -392,8 +543,8 @@ def _disruption_features(game: GameState, min_probability, search_budget, order:
         holder = territories_by_owner[ts[0]]
         if holder is None or any(territories_by_owner[t] != holder for t in ts):
             continue
-        # P(q takes at least one of its territories) = best over single-territory goals
-        disruption[c] = (holder, {q: max(best_conquest(game, q, [t], min_probability, search_budget)[0] for t in ts)
+        # P(q takes at least one of its territories) = best over single-territory goals: one "Any" search does them all
+        disruption[c] = (holder, {q: best_conquest(game, q, ts, min_probability, search_budget, mode="Any")[0]
                                   for q in game.players if (not game.players[q].is_eliminated) if q != holder})
 
     features = []

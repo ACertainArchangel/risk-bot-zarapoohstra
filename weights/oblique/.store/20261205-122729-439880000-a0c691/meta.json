@@ -1,0 +1,38 @@
+{
+ "format_version": 1,
+ "kind": "oblique",
+ "n_features": 8074,
+ "hparams": {
+  "n_estimators": 100,
+  "n_projections": null,
+  "proj_mult": 6.0,
+  "nnz_mean": 12.0,
+  "n_raw": 0,
+  "splitter": "random",
+  "max_features": 0.5,
+  "min_samples_leaf": 20,
+  "max_depth": null,
+  "bootstrap": true,
+  "max_samples": null,
+  "n_jobs": -1,
+  "chunk_rows": 2048,
+  "screen": 0.75,
+  "screen_power": 2.0,
+  "screen_rows": 50000,
+  "screen_sign": 0.9,
+  "random_state": 0
+ },
+ "feature_names_sha1": "de5182d108925567b849d02b7350d26f2e84f9ae",
+ "has_feature_names": true,
+ "weights_file": "forest.joblib",
+ "created": "2026-12-05T12:27:29-0500",
+ "created_unix": 1796491649.440761,
+ "info": {
+  "tag": "iter001",
+  "files": 45,
+  "transitions": 22488,
+  "fvi_iters": 3,
+  "gamma": 1.0,
+  "fvi_trained": true
+ }
+}

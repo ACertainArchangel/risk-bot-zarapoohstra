@@ -2,6 +2,10 @@
 
 The page (human_ui.html) polls GET /state for the map and sends clicks/buttons to POST /action.
 Actions are queued and run by loop() on the main loop's thread, so only the main loop ever changes the game.
+Chat is the exception: POST /chat {"text": ..., "to": <player_id or null>} goes straight into the (thread-safe)
+game.chat log, so the human can talk (publicly, or privately to one player) while the bots are moving, and
+GET /state?chat_since=<last id> hands back the messages the page hasn't shown yet: public ones plus DMs to or
+from the human, never other players' DMs.
 """
 import json
 import queue
@@ -14,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from .agent import Agent
 
 from riskgamelib.highlevel import GamePhase, PlayerHighLevel
+from riskgamelib.render import INK, player_colors
 
 PAGE = Path(__file__).with_name("human_ui.html")
 CARD_DRAW = re.compile(r"(.+) receives a (\w+) card$")
@@ -47,14 +52,21 @@ class HumanAgent(Agent):
                     query = parse_qs(url.query)
                     hover = query.get("hover", ["1"])[0] != "0"
                     reveal = query.get("reveal", ["0"])[0] == "1"
-                    self._send(json.dumps(agent.state(hover=hover, reveal=reveal)))
+                    try:
+                        chat_since = int(query.get("chat_since", ["0"])[0])
+                    except ValueError:
+                        chat_since = 0
+                    self._send(json.dumps(agent.state(hover=hover, reveal=reveal, chat_since=chat_since)))
                 else:
                     self._send("not found", "text/plain", 404)
 
             def do_POST(self):
-                if self.path != "/action":
+                if self.path not in ("/action", "/chat"):
                     return self._send("not found", "text/plain", 404)
                 action = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if self.path == "/chat":  # any time, not just on our turn, and not through the action queue
+                    ok, message = agent.chat_from_page(action.get("text", ""), action.get("to"))
+                    return self._send(json.dumps({"ok": ok, "message": message}))
                 if not agent.my_turn():
                     return self._send(json.dumps({"ok": False, "message": "It's not your turn"}))
                 reply = queue.Queue()
@@ -120,9 +132,35 @@ class HumanAgent(Agent):
             lines.append(line)
         return lines
 
-    def state(self, hover: bool = True, reveal: bool = False) -> dict:
+    def chat_from_page(self, text, to=None) -> tuple:
+        """POST /chat: public message if to is empty, else a DM to player id `to`. Returns (ok, error message)."""
+        text = str(text or "").strip()
+        if not text:
+            return False, "Type a message first"
+        if not to:
+            return (True, "") if self.post_chat(text) else (False, "Type a message first")
+        to = str(to)
+        if to == self.player.player_id:
+            return False, "You can't send a private message to yourself"
+        if to not in self.game.game.players:
+            return False, "No such player"
+        return (True, "") if self.send_private(to, text) else (False, "Couldn't send the private message")
+
+    def chat(self, since: int = 0) -> list:
+        """Chat messages the human may see with id > since, with the sender's (and recipient's) map colour."""
+        colors = player_colors(self.game.game)
+        return [dict(m, color=colors.get(m["player_id"], INK), to_color=colors.get(m["to"], INK) if m.get("to") else None)
+                for m in self.chat_history(since=since)]
+
+    def chat_players(self) -> list:
+        """The other players, for the page's recipient picker."""
+        colors = player_colors(self.game.game)
+        return [{"id": pl.player_id, "name": pl.name, "color": colors.get(pl.player_id, INK), "eliminated": pl.is_eliminated}
+                for pl in self.game.players if pl.player_id != self.player.player_id]
+
+    def state(self, hover: bool = True, reveal: bool = False, chat_since: int = 0) -> dict:
         """Everything the page needs. Called from the server thread, so it only reads the game.
-        reveal adds every player's cards (the page's developer checkbox)."""
+        reveal adds every player's cards (the page's developer checkbox); chat_since is the last chat id the page has."""
         g, p = self.game, self.player
         html = None
         for _ in range(3):  # the main loop may be halfway through a move on the other thread; just try again
@@ -149,4 +187,7 @@ class HumanAgent(Agent):
             "message": self.message,
             "log": self.log(reveal=reveal),
             "all_cards": [{"name": pl.name, "cards": list(pl.cards)} for pl in g.players] if reveal else None,
+            "chat": self.chat(chat_since),
+            "me_id": p.player_id,
+            "players": self.chat_players(),
         }

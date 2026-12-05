@@ -1,0 +1,15 @@
+{
+ "format_version": 1,
+ "kind": "linear",
+ "n_features": 8074,
+ "hparams": {},
+ "feature_names_sha1": "de5182d108925567b849d02b7350d26f2e84f9ae",
+ "has_feature_names": true,
+ "weights_file": "weights.pt",
+ "created": "2026-12-05T06:01:53-0500",
+ "created_unix": 1796468513.780701,
+ "info": {
+  "init": "random",
+  "seed": 0
+ }
+}

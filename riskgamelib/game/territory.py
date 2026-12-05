@@ -94,6 +94,39 @@ class TerritoryManager:
             return t1.is_adjacent_to(territory2)
         return False
     
+    def owned_component(self, start: str, player_id: str) -> set:
+        """Territories reachable from start through a chain of player_id's territories (BFS); empty if start isn't theirs."""
+        t = self.territories.get(start)
+        if not t or t.owner != player_id:
+            return set()
+        seen, frontier = {start}, [start]
+        while frontier:
+            nxt = []
+            for name in frontier:
+                for adj in self.territories[name].adjacent_territories:
+                    if adj not in seen and self.territories[adj].owner == player_id:
+                        seen.add(adj)
+                        nxt.append(adj)
+            frontier = nxt
+        return seen
+
+    def owned_components(self, player_id: str) -> dict:
+        """Map each of player_id's territories to its connected component (shared frozenset per component)."""
+        comp_of = {}
+        for t in self.territories.values():
+            if t.owner == player_id and t.name not in comp_of:
+                comp = frozenset(self.owned_component(t.name, player_id))
+                for name in comp:
+                    comp_of[name] = comp
+        return comp_of
+
+    def are_connected_via_owner(self, territory1: str, territory2: str, player_id: str) -> bool:
+        """Whether both are player_id's and joined by a chain of player_id's territories (fortify rule)."""
+        t2 = self.territories.get(territory2)
+        if not t2 or t2.owner != player_id:
+            return False
+        return territory2 in self.owned_component(territory1, player_id)
+
     def get_continent_bonus(self, continent: str) -> int:
         """Get the army bonus for controlling a continent."""
         return self.continents.get(continent, {}).get('bonus', 0)

@@ -52,7 +52,10 @@ def get_possible_moves(player, fortify_topk_origin=5, fortify_bottomk_dest=5, fo
 
         combinations = set(itertools.product(origins, destinations))
 
-        combinations = {path for path in combinations if (path[0]!=path[1]) and tm.get_territory(path[0]).army_count>=2}
+        # Only pairs joined by a chain of the player's own territories (fortify rule)
+        component = tm.owned_components(player.player_id)
+        combinations = {path for path in combinations if (path[0]!=path[1]) and tm.get_territory(path[0]).army_count>=2
+                        and path[1] in component.get(path[0], ())}
 
         moves = set()
 

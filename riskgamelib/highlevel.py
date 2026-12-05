@@ -18,6 +18,8 @@ from .possible_moves import get_possible_moves
 
 from .features import board_features
 
+from .chat import ChatLog
+
 __all__ = ["GameHighLevel", "PlayerHighLevel", "GamePhase", "best_trade_plan"]
 
 _CARD_TYPES = ("Infantry", "Cavalry", "Artillery", "Wild")
@@ -228,6 +230,23 @@ Content:
         return (all(sent) and len(sent) > 0, f"Sent to {len(sent)} player(s)")
     #ENDFUNC
 
+    # Table talk, including the human's browser (riskgamelib/chat.py): public messages plus private DMs.
+    # Allowed any time, any turn.
+    def post_chat(self, text: str) -> Optional[Dict]:
+        """Say something to the whole table. Returns the message dict, or None if text is blank."""
+        return self.game.post_chat(self.player_id, text)
+
+    def send_private(self, to_player_id: str, text: str) -> Optional[Dict]:
+        """Private chat message only to_player_id (and you) will see. Returns the message dict, or None if
+        text is blank, to_player_id is unknown, or it is yourself."""
+        return self.game.send_private(self.player_id, to_player_id, text)
+
+    def chat_history(self, since: Optional[int] = None, limit: Optional[int] = None) -> List[Dict]:
+        """Chat messages this player may see (public + DMs sent by or to them) with id > since (all if None),
+        oldest first: dicts with id, player_id, name, text, turn, phase, timestamp, to, to_name
+        (to/to_name are None for public messages)."""
+        return self.game.chat_history(since, limit, viewer=self.player_id)
+
     # These will likely only be used by LLMs (methods below this line)
 
     def read_messages(self, unread_only=True, mark_as_read=True) -> List[Dict]:
@@ -308,13 +327,34 @@ Content:
 
 
 class GameHighLevel:
-    def __init__(self, num_players: int, name_from_playernum: Callable[[int], str] = name_from_playernum): # Callable that takes int & returns str
-        self.game = new_game(num_players=num_players)
+    def __init__(self, num_players: int, name_from_playernum: Callable[[int], str] = name_from_playernum, territory_cards: bool = False): # Callable that takes int & returns str
+        self.game = new_game(num_players=num_players, territory_cards=territory_cards)  # territory_cards: +2 territory card bonus (default off)
         self.players = []
         for i in range(num_players):
             success, playerid, message = self.game.add_player(name_from_playernum(i))
             self.players.append(PlayerHighLevel(self, playerid, i))
         self.last_move = None  # Last place/attack/move_in/fortify made through the wrapper, for render_html
+        self.chat = ChatLog()  # Public table talk; lives here, not on GameState, so hypothetical boards stay lean
+
+    def post_chat(self, player_id: Optional[str], text: str) -> Optional[Dict]:
+        """Post to the table chat as player_id (None = the game itself). Returns the message dict, or None if blank."""
+        name = self.game.players[player_id].name if player_id is not None else "Game"
+        return self.chat.add(player_id, name, text, self.game.turn_number, self.game.game_phase.name)
+
+    def send_private(self, from_player_id: str, to_player_id: str, text: str) -> Optional[Dict]:
+        """Private chat message from one player to another. Returns the message dict, or None if text is
+        blank, either id is unknown, or from == to."""
+        players = self.game.players
+        if from_player_id not in players or to_player_id not in players or from_player_id == to_player_id:
+            return None
+        return self.chat.add(from_player_id, players[from_player_id].name, text, self.game.turn_number,
+                             self.game.game_phase.name, to=to_player_id, to_name=players[to_player_id].name)
+
+    def chat_history(self, since: Optional[int] = None, limit: Optional[int] = None,
+                     viewer: Optional[str] = None) -> List[Dict]:
+        """Chat messages with id > since (all if None), oldest first. viewer=None: every message, DMs included
+        (admin/debug); viewer=<player_id>: only public messages and DMs sent by or to that player."""
+        return self.chat.history(since, limit, viewer=viewer)
 
     @property
     def game_id(self):

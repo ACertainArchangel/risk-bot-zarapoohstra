@@ -2,19 +2,19 @@
 
 ## BUGS!!! AAAAH! BUGS EVERYWHERE!!! GET! THEM! OOOOOOOFFF!
 
-I noticed cards are only one of the four types (infantry, cavilry, artillary, wild) and don't have territories on them or grant special +2 bonuses. I chose not to patch this in the core game but could later on. To any contributor reading this; it would be much appreciated if you could enable this behavior, gating it behind a default-off flag for now.
+None known right now. Fixed:
 
-Another todo task would be making auto trade and place on eliminate bringing to 6+ cards like in normal risk. Also start with 5+ = forced auto trade.
-
-Realising fortify doesn't inforce a topological connection between origin and destination territories!!!!!
-
-Search SUCKS. TOO MUCH TIME. Branch and bound or DFS needed. Badly.
+- Territory cards: one card per territory plus 2 wilds, and +2 armies on an owned territory shown on a traded card (at most once per turn, as in the printed rules). Behind `territory_cards=False` on `GameHighLevel` / `GameState` / `new_game`.
+- Forced trades: starting a turn with 5+ cards trades down to 4 or fewer (armies go to the reinforcement pool). Eliminating someone and reaching 6+ cards trades immediately and auto-places the armies on your most threatened border.
+- Fortify now needs a chain of your own territories between origin and destination.
+- Search: branch and bound replaces the all-subsets loop in `best_conquest`, plus a best-first search for single targets and an "Any" mode. Exact dominance pruning (a leg that took a subset of another's territories, ending in the same place with the same goal coverage and stochastically more armies, wins) and probability floors tried from high to low keep continent sweeps fast. Past `budget` legs (100+ army stacks on open boards) the listing falls back to a per-source beam search, which stopped a 9 GB / 150 s blowup. `board_features` takes about 0.1 to 0.3 s on normal boards and up to a few seconds with very big stacks.
+- `ArmyDistribution.attack` handles stacks past the conquest table's 255 cap: the extra armies come along without fighting.
 
 ## Things to add thereafter (roadmap):
 
-Chat feature on human board
+Chat feature on human board: built (`riskgamelib/chat.py`, the "Table talk" panel). Agents can use `post_chat` / `chat_history` / `new_chat` and override `on_chat`. Still needs someone to try it in a real browser.
 
-Greedy agent
+Huristic agent (place troops on your most exposed by ratio with any bordering enemy one at a time; attack all places where you are expected more than 70% to either conquer or where you are expected defeat more troops than you loose. When no card has been captured drop attack conquor probability to 40%. During move phase always move max from most populated interior to most exposed border by ratio. Auto trade; place with same rules as reinforce.)
 
 LLM agent
 

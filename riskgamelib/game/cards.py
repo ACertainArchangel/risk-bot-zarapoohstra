@@ -8,21 +8,58 @@ class CardType(Enum):
     ARTILLERY = "Artillery"
     WILD = "Wild"
 
+class Card(str):
+    """
+    A card that compares/hashes as its type string ("Infantry", ..., "Wild") so every existing
+    type-based check keeps working, but also carries the territory pictured on it (None for wilds).
+    Only used when CardManager(territory_cards=True); otherwise cards are plain strings.
+    """
+
+    def __new__(cls, card_type: str, territory: Optional[str] = None):
+        obj = super().__new__(cls, card_type)
+        obj.territory = territory
+        return obj
+
+    def __repr__(self) -> str:
+        return f"Card({str.__repr__(self)}, {self.territory!r})"
+
+    # Immutable, so copies can share it (keeps GameState deepcopies cheap)
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def card_territory(card) -> Optional[str]:
+    """Territory pictured on a card, or None (wilds, and every card when territory cards are off)."""
+    return getattr(card, "territory", None)
+
+
+TERRITORY_CARD_BONUS = 2  # Extra armies placed on an owned territory pictured on a traded card
+
+
 class CardManager:
     """Manages Risk cards and set trading."""
     
-    def __init__(self):
-        self.deck = self._create_deck()
+    def __init__(self, territory_cards: bool = False, territories: Optional[List[str]] = None):
+        """
+        territory_cards (default off): each non-wild card pictures a territory and trading a card
+        of a territory you own gives +2 armies there (see GameState). Off = type-only string cards.
+        territories: names for the territory cards (defaults to the classic 42); ignored when off.
+        """
+        self.territory_cards = territory_cards
+        self.deck = self._create_deck(territories if territory_cards else None)
         self.discard_pile = []
         random.shuffle(self.deck)
         self.sets_traded = 0  # Track number of sets traded globally for bonus calculation
     
-    def _create_deck(self) -> List[str]:
+    def _create_deck(self, territories: Optional[List[str]] = None) -> List[str]:
         """Create a standard Risk card deck."""
         deck = []
         
         # Standard deck has cards for each territory plus wild cards
-        territories = [
+        territories = territories or [
             "Alaska", "Northwest Territory", "Alberta", "Ontario", "Western United States",
             "Eastern United States", "Quebec", "Central America", "Greenland",
             "Venezuela", "Brazil", "Peru", "Argentina",
@@ -38,10 +75,13 @@ class CardManager:
         card_types = [CardType.INFANTRY, CardType.CAVALRY, CardType.ARTILLERY]
         for i, territory in enumerate(territories):
             card_type = card_types[i % 3]
-            deck.append(card_type.value)
+            deck.append(Card(card_type.value, territory) if self.territory_cards else card_type.value)
         
         # Add 2 wild cards
-        deck.extend([CardType.WILD.value, CardType.WILD.value])
+        if self.territory_cards:
+            deck.extend([Card(CardType.WILD.value), Card(CardType.WILD.value)])
+        else:
+            deck.extend([CardType.WILD.value, CardType.WILD.value])
         
         return deck
     
@@ -164,3 +204,19 @@ class CardManager:
                 valid_sets.append(list(combo))
         
         return valid_sets
+
+    def choose_forced_set(self, cards: List[str], owned_territories=()) -> Optional[List[int]]:
+        """
+        Deterministic pick for forced (automatic) trades: fewest wilds spent, then (territory cards
+        on) a set picturing an owned territory, then lowest indices. None if no valid set.
+        """
+        owned = set(owned_territories)
+        best_key, best = None, None
+        for combo in self.get_possible_sets(cards):
+            picked = [cards[i] for i in combo]
+            wilds = sum(c == CardType.WILD.value for c in picked)
+            no_bonus = not any(card_territory(c) in owned for c in picked)
+            key = (wilds, no_bonus, combo)
+            if best_key is None or key < best_key:
+                best_key, best = key, combo
+        return best
