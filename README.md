@@ -8,47 +8,7 @@ Another todo task would be making auto trade and place on eliminate bringing to 
 
 Realising fortify doesn't inforce a topological connection between origin and destination territories!!!!!
 
-## Features
-
-Missing features: 
-    Per player:
-        best probability to win per continent/worst probability to lose per continent (replaces the current global best/worst).
-
-        best_rampage_expected_conquests (expected conquests for best rampage path)
-
-        enemy_rampage_expected_conquests (max of expected conquests for best rampage path of any enemy acting maliciously against you specifically)
-
-        insertcontinent_sweep_probability (best probability you could sweep the continent) # It's okay that this will be zero most of the time
-
-        insertcontinent_disrupt_probability (best probability you could break through and take one of a complete continent; 0 if not completed by anyone or if completed by you)
-
-        insertcontinent_disrupted_probability (worst probability someone_else could break through and take one of this player's complete continent; 0 if not completed by you) (max over opponents AND another feature of specifically the next player)
-
-        post_insertcontinent_rampage_feature_subset # It's okay that this will be unchanged most of the time. post-sweep = board assuming success
-
-        post_own_optimal_rampage_feature_subset # Where optimal means the rampage that generated best_rampage_expected_conquests. Assume success.
-
-Where this subset includes:
-    Per player:
-        insertcontinent_disrupt_probabilities
-        distance_to_completing_insertcontinent
-        border_surface_area
-        territories
-        front_line_army_ratio_average_totals
-        front_line_army_ratio_average
-        army_share
-        eliminated
-        interior_army_fraction
-        worst_front_line_defense_lose_prob
-        best_front_line_attack_win_prob
-        second_line_ratio_average
-        second_line_ratio_totals
-        income
-        cards_held (eg. one strong opponent with two weak ones where one has 4 cards that you need to beat the strong one and you can only wipe out one of the weak ones)
-        insertcontinent_disrupted_probability
-    strongest_opponent_by_territories_idx
-    strongest_opponent_by_troop_count_idx
-    average_of_opponent_features
+Search SUCKS. TOO MUCH TIME. Branch and bound or DFS needed. Badly.
 
 ## Things to add thereafter (roadmap):
 
@@ -78,4 +38,4 @@ Will put more stuff here later.
 
 ## AI Note
 
-Temp dev note: This is a reminder to make all AI assisted commits end in [AI assisted commit] so in the final paper we can specifically list what we used any LLM's for. Should be zero for anything ML-related.
+Temp dev note: This is a reminder to make all AI assisted commits end in [AI assisted commit] so in the final paper we can specifically list what we used any LLM's for. Previous policy was that it should be zero for anything ML-related but given I am not recieving any assistance from a partner and expected to, the professor said I could use AI or "whatever I need to to get reasonable results in three days" so I'mma start using it left right and center.
