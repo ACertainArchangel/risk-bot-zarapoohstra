@@ -179,6 +179,7 @@ class HumanAgent(Agent):
             "phase": g.game_phase.name,
             "turn": g.turn_number,
             "armies_to_place": p.army_count,
+            "mid_attack": g.game.attack_reinforcement is not None, # Placing a forced trade's armies after an elimination
             "cards": list(p.cards),
             "my_territories": list(p.territories),
             "armies": {name: t.army_count for name, t in g.territory_manager.territories.items()},

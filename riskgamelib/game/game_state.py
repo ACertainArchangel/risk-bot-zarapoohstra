@@ -50,6 +50,9 @@ class GameState:
         self.captured_this_turn = False  # earns one card at end of turn
         self.pending_move_in: Optional[Dict] = None  # {'from', 'to', 'min', 'max'} after a conquest
         self.territory_bonus_claimed_this_turn = False  # Territory-card +2 is limited to once per turn
+        # Set while the attacker places the armies of a forced trade after an elimination (a short REINFORCEMENT
+        # in the middle of the attack): {'from', 'to', 'min'} of the conquest to move into once they're placed
+        self.attack_reinforcement: Optional[Dict] = None
         
         # Available player colors
         self.available_colors = [
@@ -222,7 +225,7 @@ class GameState:
         self._calculate_reinforcements(player)
         # Standard rule: 5+ cards at the start of a turn must be traded. The set armies join the
         # reinforcement pool the player places as usual; any territory-card +2 lands on its territory.
-        self._forced_trades(player, place_now=False)
+        self._forced_trades(player)
 
     def calculate_income(self, player: Player):
         """Returns total_armies, continent_bonuses given a player."""
@@ -261,11 +264,28 @@ class GameState:
         
         if current_player.army_count > 0:
             return False, "Must place all reinforcement armies first"
-        
+
+        if self.attack_reinforcement:
+            self._resume_attack()
+            return True, "Back to the attack"
+
         self.game_phase = GamePhase.ATTACK
         self.log_event(f"{current_player.name} begins attack phase")
         
         return True, "Attack phase started"
+
+    def _resume_attack(self) -> None:
+        """After the mid-attack placement: move into the conquered territory (armies placed on the attacking
+        territory can move in too), or straight back to attacking if there's nothing extra to move."""
+        r, self.attack_reinforcement = self.attack_reinforcement, None
+        from_terr = self.territory_manager.get_territory(r['from'])
+        max_move = r['min'] + from_terr.army_count - 1
+        if max_move > r['min']:
+            self.pending_move_in = {'from': r['from'], 'to': r['to'], 'min': r['min'], 'max': max_move}
+            self.game_phase = GamePhase.MOVE_IN
+        else:
+            self.game_phase = GamePhase.ATTACK
+        self.log_event(f"{self.get_current_player().name} placed the elimination armies and goes back to attacking")
     
     def attack_territory(self, player_id: str, from_territory: str, to_territory: str,
                          num_dice: Optional[int] = None,
@@ -358,12 +378,15 @@ class GameState:
                 current_player.cards.extend(defender.cards)
                 defender.cards.clear()
 
-                # Standard rule: 6+ cards after taking a hand -> trade down to 4 or fewer right away
-                # and place the armies (auto-placed, see _auto_place) before attacking on
+                # Standard rule: 6+ cards after taking a hand -> trade down to 4 or fewer right away and place
+                # the armies before attacking on: a short REINFORCEMENT phase, then the move-in (_resume_attack)
                 if len(current_player.cards) >= 6 and not won:
-                    self._forced_trades(current_player, place_now=True)
+                    self._forced_trades(current_player)
+                    if current_player.army_count > 0:
+                        self.attack_reinforcement = {'from': from_territory, 'to': to_territory, 'min': min_move}
+                        self.game_phase = GamePhase.REINFORCEMENT
+                        self.log_event(f"{current_player.name} places {current_player.army_count} armies from the forced trade")
 
-            # After any forced placement, so armies placed on the attacking territory can move in too
             max_move = min_move + from_terr.army_count - 1
             if max_move > min_move:
                 self.pending_move_in = {'from': from_territory, 'to': to_territory,
@@ -373,6 +396,8 @@ class GameState:
             if won:
                 self.pending_move_in = None
                 self._end_game(current_player)
+            elif self.attack_reinforcement:
+                self.pending_move_in = None # Decided after the placement (_resume_attack)
             elif self.pending_move_in:
                 self.game_phase = GamePhase.MOVE_IN
 
@@ -502,6 +527,7 @@ class GameState:
                 self.log_event(f"{player.name} receives a {card} card")
         self.captured_this_turn = False
         self.pending_move_in = None
+        self.attack_reinforcement = None
         self.territory_bonus_claimed_this_turn = False
 
     def auto_advance_phase(self) -> bool:
@@ -516,6 +542,9 @@ class GameState:
         if self.game_phase == GamePhase.REINFORCEMENT:
             # Auto-advance from reinforcement to attack when all armies are placed
             if current_player.army_count == 0:
+                if self.attack_reinforcement:
+                    self._resume_attack()
+                    return True
                 self.game_phase = GamePhase.ATTACK
                 self.log_event(f"{current_player.name} enters attack phase (auto-advanced)")
                 return True
@@ -547,6 +576,8 @@ class GameState:
             return False, f"Cannot {action_type} during setup phase"
             
         elif self.game_phase == GamePhase.REINFORCEMENT:
+            if action_type == "trade_cards" and self.attack_reinforcement:
+                return False, "Only the forced trade happens mid-attack"
             if action_type in ["place_armies", "trade_cards"]:
                 return True, f"Can {action_type} during reinforcement phase"
             return False, f"Cannot {action_type} during reinforcement phase"
@@ -584,7 +615,7 @@ class GameState:
             actions = []
             if current_player.army_count > 0:
                 actions.append("place_armies")
-            if len(current_player.cards) >= 3:
+            if len(current_player.cards) >= 3 and not self.attack_reinforcement:
                 actions.append("trade_cards")
             return actions
             
@@ -646,6 +677,10 @@ class GameState:
             
         if self.game_phase == GamePhase.REINFORCEMENT:
             # Force advance to attack phase
+            if self.attack_reinforcement:
+                current_player.army_count = 0 # Unplaced forced-trade armies are forfeited
+                self._resume_attack()
+                return True
             self.game_phase = GamePhase.ATTACK
             self.log_event(f"{current_player.name} forced to attack phase ({reason})")
             return True
@@ -684,6 +719,9 @@ class GameState:
 
         if self.game_phase != GamePhase.REINFORCEMENT:
             return False, "Cards can only be traded during the reinforcement phase"
+
+        if self.attack_reinforcement:
+            return False, "Only the forced trade happens mid-attack; trade at the start of your turn"
 
         if len(card_indices) != 3:
             return False, "Must trade exactly 3 cards"
@@ -729,11 +767,11 @@ class GameState:
 
         return True, army_bonus, message
 
-    def _forced_trades(self, player: Player, place_now: bool) -> None:
+    def _forced_trades(self, player: Player) -> None:
         """
         Trade automatically while the player holds 5+ cards (5+ cards always contain a set), i.e. down
-        to 4 or fewer. place_now auto-places the set armies (mid-attack, after an elimination);
-        otherwise they join the reinforcement pool.
+        to 4 or fewer. The set armies join the player's pool to place (at the start of the turn, or in the
+        short mid-attack REINFORCEMENT after an elimination).
         """
         while len(player.cards) >= 5:
             card_indices = self.card_manager.choose_forced_set(player.cards, player.territories)
@@ -743,33 +781,8 @@ class GameState:
             if not success:
                 break
             self.log_event(f"{player.name} was forced to trade cards (held {len(player.cards) + 3})")
-            if place_now:
-                self._auto_place(player, army_bonus)
-            else:
-                player.army_count += army_bonus
+            player.army_count += army_bonus
 
-    def _auto_place(self, player: Player, armies: int) -> None:
-        """
-        Place armies for the player with no decision from them: all on their most threatened border
-        territory (max of adjacent enemy armies minus own armies; ties -> earliest in player.territories).
-        """
-        if armies <= 0 or not player.territories:
-            return
-        tm = self.territory_manager
-        best_name, best_score = None, None
-        for name in player.territories:
-            terr = tm.get_territory(name)
-            enemy = [tm.get_territory(adj) for adj in terr.adjacent_territories]
-            enemy = [t for t in enemy if t.owner != player.player_id]
-            if not enemy:
-                continue
-            score = sum(t.army_count for t in enemy) - terr.army_count
-            if best_score is None or score > best_score:
-                best_name, best_score = name, score
-        best_name = best_name or player.territories[0]
-        tm.get_territory(best_name).add_armies(armies)
-        self.log_event(f"{player.name} auto-placed {armies} armies on {best_name}")
-    
     def _end_game(self, winner: Player) -> None:
         """End the game with a winner."""
         self.game_phase = GamePhase.GAME_OVER

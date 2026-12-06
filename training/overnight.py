@@ -11,7 +11,8 @@ The overnight loop: collect self-play games, train all four value models, snapsh
 
 Resumable: the next iteration number comes from training_data/<run>/. Everything is logged under runs/<run>/.
 
-Usage: python3 -m training.overnight --run overnight --until 09:00 --workers 8
+Usage: python3 -m training.overnight --run overnight --until 09:00 --workers 6
+(On the M5 MacBook Pro, 4 performance + 6 efficiency cores, 6 workers gave ~4x one worker; 8 gave ~2.3x.)
 """
 
 from __future__ import annotations
@@ -93,7 +94,7 @@ def train_all(run: str, run_dir: str, tag: str, imitation: bool, last_iters: int
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", default="overnight")
-    ap.add_argument("--until", default="09:00", help="local time HH:MM to stop starting new work")
+    ap.add_argument("--until", default="09:00", help="when to stop starting new work: local time HH:MM (next occurrence) or 'YYYY-MM-DD HH:MM'")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--games-first", type=int, default=24, help="imitation games in iteration 0")
     ap.add_argument("--games-per-iter", type=int, default=16)
@@ -105,11 +106,14 @@ def main():
     run_dir = os.path.join(ROOT, "runs", a.run)
     os.makedirs(run_dir, exist_ok=True)
     weights_dir = os.path.join(ROOT, "weights")
-    hh, mm = map(int, a.until.split(":"))
     now = dt.datetime.now()
-    end = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if end <= now:
-        end += dt.timedelta(days=1)
+    if " " in a.until.strip(): # A full date and time, for runs longer than a day
+        end = dt.datetime.strptime(a.until.strip(), "%Y-%m-%d %H:%M")
+    else:
+        hh, mm = map(int, a.until.split(":"))
+        end = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if end <= now:
+            end += dt.timedelta(days=1)
     deadline = end.timestamp()
     log(run_dir, f"overnight run '{a.run}' until {end:%Y-%m-%d %H:%M} with {a.workers} workers")
 

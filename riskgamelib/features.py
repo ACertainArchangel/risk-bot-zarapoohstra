@@ -11,6 +11,37 @@ import heapq
 import itertools
 
 from math import prod
+from functools import lru_cache
+import threading
+
+@lru_cache(maxsize=1 << 18) # Bounded: triples of big stacks could otherwise pile up in a long game
+def _conquer_odds_int(*armies) -> float:
+    """P(armies[0] takes armies[1], moves in, then takes armies[2], ...) for plain int stacks. Cached: the base
+    features ask the same few hundred (attacker, defender) pairs millions of times. Same arithmetic as uncached."""
+    d = ArmyDistribution.of(armies[0])
+    for n in armies[1:]:
+        d = d.attack(n)
+    return float(d.sum())
+
+def _conquer_odds(*armies) -> float:
+    """_conquer_odds_int for army counts that may be ArmyDistributions (hypothetical boards); only ints are cached."""
+    if not any(isinstance(a, ArmyDistribution) for a in armies):
+        return _conquer_odds_int(*map(int, armies))
+    d = ArmyDistribution.of(armies[0])
+    for n in armies[1:]:
+        d = d.attack(n)
+    return float(d.sum())
+
+# Leg memo, live only inside one board_features call (thread-local, so concurrent games don't share it): per game
+# object, (path..., next territory) -> (dist, P) of the leg after conquering it. The 24 continent sweeps, the
+# rampages and every probability floor re-grow the same legs; a leg's armies depend only on the board, not on the
+# search, so the values are identical. Boards aren't mutated during a call (_conquer deep-copies).
+_LEG_MEMO = threading.local()
+_LEG_MEMO_CAP = 150_000 # Entries per call (~0.5 KB each); past it legs are computed but no longer stored
+
+def _expected(armies) -> float:
+    """E[armies]; same value as ArmyDistribution.of(armies).mean, without building a point mass for an int."""
+    return armies.mean if isinstance(armies, ArmyDistribution) else float(armies)
 
 def board_features(game, order: list, min_probability: float = 0.01,
                    search_budget: int = 4000, scenario_probability: float = 0.1) -> dict:
@@ -22,10 +53,17 @@ def board_features(game, order: list, min_probability: float = 0.01,
     if isinstance(order[0], Player):
         order = list(map(lambda p: p.player_id, order))
 
-    f = {}
-    f["players"] = player_features(game, order, min_probability=min_probability, search_budget=search_budget,
-                                   scenario_probability=scenario_probability)
-    f.update(_summary(game, order, f["players"]))
+    outer = getattr(_LEG_MEMO, "boards", None)
+    if outer is None:
+        _LEG_MEMO.boards, _LEG_MEMO.size = {}, 0
+    try:
+        f = {}
+        f["players"] = player_features(game, order, min_probability=min_probability, search_budget=search_budget,
+                                       scenario_probability=scenario_probability)
+        f.update(_summary(game, order, f["players"]))
+    finally:
+        if outer is None:
+            _LEG_MEMO.boards = None
 
     return f
 
@@ -47,8 +85,7 @@ def _features_from_player(game, player):
 
     players_territories = tm.get_territories_by_owner(p.player_id)
     mine = {t.name for t in players_territories} # A set not a dict
-    dist = {name: ArmyDistribution.of(t.army_count) for name, t in tm.territories.items()} # ints become point masses
-    expected_armies = {name: d.mean for name, d in dist.items()} # The linear features use E[armies]
+    expected_armies = {name: _expected(t.army_count) for name, t in tm.territories.items()} # The linear features use E[armies]
 
     for c, info in tm.continents.items(): # Counted off the map so other board topologies work too
         features[f"distance_to_completing_{c.lower().replace(' ', '_')}"] = sum(n not in mine for n in info["territories"])
@@ -66,8 +103,8 @@ def _features_from_player(game, player):
             if adj.name not in mine:
                 border_sa += 1
                 ratios_us_them.append(expected_armies[t.name]/expected_armies[adj.name])
-                worst_loss_prob_def = max(worst_loss_prob_def, float(dist[adj.name].attack(t.army_count).sum()))
-                best_win_prob_atk = max(best_win_prob_atk, float(dist[t.name].attack(adj.army_count).sum()))
+                worst_loss_prob_def = max(worst_loss_prob_def, _conquer_odds(adj.army_count, t.army_count))
+                best_win_prob_atk = max(best_win_prob_atk, _conquer_odds(t.army_count, adj.army_count))
 
                 if adj.name not in counted_troops_in:
                     counted_troops_in.add(adj.name)
@@ -133,7 +170,7 @@ def _features_from_player(game, player):
         second_line = [tm.get_territory(n) for n in f.adjacent_territories if n in mine and n not in front_names]
         for e in (tm.get_territory(n) for n in f.adjacent_territories if n not in mine):
             for s in second_line:
-                breakthrough = max(breakthrough, float(dist[e.name].attack(f.army_count).attack(s.army_count).sum()))
+                breakthrough = max(breakthrough, _conquer_odds(e.army_count, f.army_count, s.army_count))
     features["enemy_breakthrough_max_probability"] = breakthrough
 
     return features
@@ -167,8 +204,8 @@ def player_features(game: GameState, players_in_order, min_probability: float = 
 
         f.update(disruption[i])
 
-        for c in continents:
-            f[f"post_{c.lower().replace(' ', '_')}_rampage_feature_subset"] = _feature_subset(_conquer(game, pid, sweeps[c][1]), players_in_order, min_probability, search_budget)
+        # (The six post-continent-sweep hypothetical boards were cut: 82% of the vector and ~half the feature time,
+        # 24 of the 28 hypothetical boards per position. The sweep probabilities above stay.)
         # The hypothetical board assumes every leg completed, so use the best plan that fully happens with P >= scenario_probability.
         # The unconstrained rampage (used for best_rampage_expected_conquests) is reused when it already qualifies.
         if prod(r.completion_probability for r in rampage) >= scenario_probability:
@@ -203,8 +240,8 @@ def _base_features(game: GameState, pid: str):
         for n in adj[t]:
             if owner[n] == pid:
                 continue
-            worst_loss_prob_def[continent_of[t]] = max(worst_loss_prob_def[continent_of[t]], float(ArmyDistribution.of(armies[n]).attack(armies[t]).sum()))
-            best_win_prob_atk[continent_of[n]] = max(best_win_prob_atk[continent_of[n]], float(ArmyDistribution.of(armies[t]).attack(armies[n]).sum()))
+            worst_loss_prob_def[continent_of[t]] = max(worst_loss_prob_def[continent_of[t]], _conquer_odds(armies[n], armies[t]))
+            best_win_prob_atk[continent_of[n]] = max(best_win_prob_atk[continent_of[n]], _conquer_odds(armies[t], armies[n]))
 
 
     continent_key = lambda c: c.lower().replace(" ", "_")  # "North America" -> "north_america"; title case to snake case.
@@ -312,7 +349,7 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
         graph = {t:tm.get_territory(t).adjacent_territories for t in through if tm.get_territory(t).owner!=pid}
 
     touched_by_graph = set(graph) | set(itertools.chain.from_iterable(graph.values()))
-    my_borders = [t for t in touched_by_graph if tm.get_territory(t).owner==pid]
+    my_borders = sorted(t for t in touched_by_graph if tm.get_territory(t).owner==pid) # Sorted: set order follows the hash seed, and seed order decides ties and budget cut-offs
 
     seeds = [RampageGenerating(
         source = t,
@@ -346,10 +383,27 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
         others.append((conquered, tail))
         return False
 
+    boards = getattr(_LEG_MEMO, "boards", None)
+    memo = None if boards is None else boards.setdefault(id(game), (game, {}))[1] # The game ref keeps id() unique
+
+    def grow(leg, terr):
+        if memo is None:
+            return leg.evolve(terr)
+        key = (*leg.path, terr.name)
+        hit = memo.get(key)
+        if hit is None:
+            dist = leg.dist.attack(terr.army_count)
+            hit = (dist, float(dist.sum()))
+            if _LEG_MEMO.size < _LEG_MEMO_CAP:
+                memo[key] = hit
+                _LEG_MEMO.size += 1
+        dist, p = hit
+        return RampageGenerating(leg.source, leg.path + [terr.name], leg.expected_conquests + p, p, dist, False)
+
     def children(leg):
         for name in tm.get_territory(leg.path[-1]).adjacent_territories:
             if name in graph and name not in leg.path:
-                child = leg.evolve(tm.get_territory(name))
+                child = grow(leg, tm.get_territory(name))
                 if child.completion_probability >= floor and (ambition or not dominated(child)):
                     yield child
 
@@ -441,7 +495,7 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
             if not uncovered:
                 best, best_p = list(plan), p # Only reachable if p beats best_p: checked before descending
                 return
-            g = min(uncovered, key=lambda g: count[g]) # Most constrained territory first
+            g = min(uncovered, key=lambda g: (count[g], g)) # Most constrained territory first (name breaks ties deterministically)
             for source, cands in containing[g]:
                 if source in used_sources:
                     continue
@@ -578,6 +632,7 @@ def _conquer(game: GameState, pid: str, legs) -> GameState:
     gamecopy.current_player_index = gamecopy.player_order.index(pid)
     gamecopy.game_phase = GamePhase.ATTACK
     gamecopy.pending_move_in = None
+    gamecopy.attack_reinforcement = None
     gamecopy.captured_this_turn = already_capturing or bool(legs)
 
     losers = set() # specifically for tracking whose cards we might get to steel

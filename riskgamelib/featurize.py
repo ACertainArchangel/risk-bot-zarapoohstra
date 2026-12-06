@@ -71,7 +71,7 @@ def _reference(num_players: int):
 
 
 def feature_names(num_players: int) -> tuple:
-    """Names of the vector's entries, e.g. 'players[1]/income' or 'players[0]/post_asia_rampage_feature_subset/players[2]/territories'."""
+    """Names of the vector's entries, e.g. 'players[1]/income' or 'players[0]/post_own_optimal_rampage_feature_subset/players[2]/territories'."""
     return _reference(num_players)[1]
 
 

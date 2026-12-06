@@ -940,7 +940,7 @@ SCORING
 RULES (exactly as implemented by this game engine)
 - Each round every surviving player takes one turn in a fixed order: REINFORCE, then ATTACK (any number of attacks), then FORTIFY (one move).
 - Reinforcements each turn: max(3, floor(your territories / 3)) + the bonus of every continent you own completely + traded card sets.
-- Cards: you get exactly 1 card at the end of any turn in which you conquered at least one territory. Types: Infantry, Cavalry, Artillery, Wild. A set is 3 of a kind, one of each type, or any 3 including a Wild. Set values rise with every set anyone trades (one global counter): 4, 6, 8, 10, 12, 15, then +5 each.{" When trading, if one of the traded cards pictures a territory you own you also get +2 armies there (once per turn)." if territory_cards else ""} Your sets are traded automatically for you at the start of your turn. Anyone holding 5+ cards at the start of their turn is forced to trade. Eliminating a player gives you all their cards; if that brings you to 6+ cards you immediately trade down to 4 or fewer and those armies are auto-placed on your most threatened border, then you may keep attacking.
+- Cards: you get exactly 1 card at the end of any turn in which you conquered at least one territory. Types: Infantry, Cavalry, Artillery, Wild. A set is 3 of a kind, one of each type, or any 3 including a Wild. Set values rise with every set anyone trades (one global counter): 4, 6, 8, 10, 12, 15, then +5 each.{" When trading, if one of the traded cards pictures a territory you own you also get +2 armies there (once per turn)." if territory_cards else ""} Your sets are traded automatically for you at the start of your turn. Anyone holding 5+ cards at the start of their turn is forced to trade. Eliminating a player gives you all their cards; if that brings you to 6+ cards you immediately trade down to 4 or fewer and place those armies yourself (a short reinforcement step in the middle of your attack: you'll be asked to reinforce again), then you move into the conquered territory and may keep attacking.
 - Attacking: from a territory of yours with 2+ armies into an adjacent enemy territory. Each roll the attacker rolls 3 dice with 4+ armies in the attacking territory, 2 dice with 3, 1 die with 2; the defender rolls 2 dice with 2+ armies, else 1. Highest dice are compared pairwise; ties go to the defender; each lost comparison removes one army. When the defender reaches 0 armies you conquer the territory and must move in at least the number of dice you rolled in that last roll, at most all but 1 of the attacking territory's armies.
 - Fortify: at most one move per turn: armies from one of your territories to another that is connected to it through a chain of YOUR territories, leaving at least 1 behind. The fortify move ends your turn.
 - Starting armies: {g._calculate_initial_armies() if hasattr(g, "_calculate_initial_armies") else "?"} per player, territories dealt at random, then setup armies placed one at a time in turn.
@@ -1234,7 +1234,11 @@ Reply with ONE JSON object and nothing else. Put a short "reasoning" (1-3 senten
                     "max_rolls optionally caps the number of rolls). You'll be asked again afterwards. "
                     "move_in (optional) decides now how many armies advance if you conquer: \"all\" (all but 1), "
                     "\"min\", \"half\", or {\"leave\": N} (keep N in the attacking territory); omit it to be asked "
-                    "after the conquest. Stopping ends your attacks for this turn and moves on to fortify.\n"
+                    "after the conquest. Careful: a conquest always moves the attacking dice of the last roll (3 "
+                    "with 4+ armies) into the conquered territory, whatever move_in says, so the attacking territory "
+                    "is left with at most (its armies after the battle - 3). Attacking a 1-army territory from a 4 "
+                    "leaves 1 behind; attack from a bigger stack if the attacking territory must stay defended. "
+                    "Stopping ends your attacks for this turn and moves on to fortify.\n"
                     'Reply: {"reasoning": "...", "action": "attack", "from": "<yours>", "to": "<adjacent enemy>", '
                     '"stop_below": 2, "move_in": "all"}  or  {"reasoning": "...", "action": "stop"}')
         elif kind == "move_in":

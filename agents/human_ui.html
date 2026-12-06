@@ -305,9 +305,10 @@ function render() {
   } else if (s.phase === "SETUP") {
     hint = `Click one of your territories to place an army (${s.armies_to_place} left)`;
   } else if (s.phase === "REINFORCEMENT") {
-    hint = `Place ${s.armies_to_place} armies: pick how many, then click your territory`;
+    hint = s.mid_attack ? `Elimination bonus: place ${s.armies_to_place} armies from the forced trade, then keep attacking`
+                        : `Place ${s.armies_to_place} armies: pick how many, then click your territory`;
     controls = `<label>Armies <input id="count" type="number" min="1" max="${s.armies_to_place}" value="${s.armies_to_place}"></label>`;
-    if (s.cards.length >= 3) controls += `<button class="secondary" onclick="send({type: 'trade'})">Trade cards</button>`;
+    if (s.cards.length >= 3 && !s.mid_attack) controls += `<button class="secondary" onclick="send({type: 'trade'})">Trade cards</button>`;
   } else if (s.phase === "ATTACK") {
     hint = source ? `Attacking from ${source}: click an enemy neighbour to roll`
                   : "Click your territory to attack from (needs 2+ armies)";

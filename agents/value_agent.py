@@ -6,7 +6,9 @@ Decision procedure (writing/EECE5644 Project Proposal, section 3.3):
     V̄(s, a) = V(Σ_o P(o | s, a) · φ(s'_{a,o}))        expectation="position" (ablation: value of the expected position)
     π(a | s) ∝ exp(logit(V̄(s, a)) / T)                 T = 0 means greedy (argmax)
 where o ranges over the roll outcomes of a one-roll attack (one outcome for deterministic moves) and the stop
-action is scored by the position after ending the phase. Placement is one army at a time.
+action is scored by the position after ending the phase. Placement goes in at most `placement_chunks` (default 3)
+decisions per turn: each puts ceil(armies left / chunks left) armies on one territory (None = one army at a time, which
+was ~30% of all featurized positions).
 
 Full features (riskgamelib/features.py) cost 0.1-6 s per position, so only the heuristic's top-k candidates (plus
 "stop" where it exists) are scored. Card trades use the fixed heuristic (auto trade), as in the proposal.
@@ -34,7 +36,7 @@ from riskgamelib.featurize import feature_vector
 from .agent import Agent
 from .heuristic import HeuristicAgent, STOP
 
-try: # The TradML agents' mouthpiece (soon a Thus Spake Zarathustra x Winnie-the-Pooh trigram)
+try: # The TradML agents' mouthpiece (a Thus Spake Zarathustra x Winnie-the-Pooh trigram)
     from zarapoohstra.zarapoohsrtra import generate_message
 except Exception: # pragma: no cover - keep agents usable if the package moves
     def generate_message():
@@ -112,7 +114,7 @@ class ValueAgent(Agent):
 
     def __init__(self, player, model=None, kind: str = "value", top_k: int = 4, temperature: float = 0.0,
                  expectation: str = "outcomes", recorder: Optional[DecisionRecorder] = None, chatter: bool = True,
-                 delay: float = 0.0, rng: Optional[np.random.Generator] = None):
+                 delay: float = 0.0, rng: Optional[np.random.Generator] = None, placement_chunks: Optional[int] = 3):
         super().__init__(player)
         if expectation not in ("outcomes", "position"):
             raise ValueError("expectation must be 'outcomes' or 'position'")
@@ -125,7 +127,10 @@ class ValueAgent(Agent):
         self.chatter = chatter
         self.delay = delay
         self.rng = rng or np.random.default_rng()
-        self.advisor = HeuristicAgent(player) # Shortlists candidates; also plays SETUP and the 1-candidate cases
+        self.placement_chunks = placement_chunks
+        self._chunk_turn, self._chunks_used = None, 0
+        self._place_count = 1 # Armies per placement decision, set by step() each REINFORCEMENT decision
+        self.advisor = HeuristicAgent(player, noise=0.0, fixation_chance=0.0) # Shortlists candidates; also plays SETUP and the 1-candidate cases
         self._chatted_round = None
         self.stats = {"decisions": 0, "scored": 0, "positions": 0, "seconds": 0.0}
 
@@ -146,7 +151,7 @@ class ValueAgent(Agent):
                     pass
             if phase == GamePhase.REINFORCEMENT:
                 p.trade_cards() # Fixed heuristic trade (the engine also forces trades at 5+ cards)
-                if p.army_count == 0: # Nothing to place (can happen after forced trades are already placed)
+                if p.army_count == 0: # Nothing to place
                     p.end_phase()
                     continue
             if self.delay:
@@ -160,6 +165,8 @@ class ValueAgent(Agent):
         if not ranked:
             self.player.end_phase()
             return
+        if phase == GamePhase.REINFORCEMENT:
+            self._place_count = self._chunk_size()
         shortlist = [(m, r) for r, (m, _) in enumerate(ranked) if m is not STOP][:self.top_k]
         if phase in (GamePhase.ATTACK, GamePhase.FORTIFY):
             stop_rank = next((r for r, (m, _) in enumerate(ranked) if m is STOP), len(ranked))
@@ -202,6 +209,18 @@ class ValueAgent(Agent):
 
     # ---- scoring ----
 
+    def _chunk_size(self) -> int:
+        """Armies to place with this decision: the rest split evenly over the chunks left this turn."""
+        left_armies = self.player.army_count
+        if not self.placement_chunks or left_armies <= 1:
+            return 1
+        key = (self.game.turn_number, self.game.game.attack_reinforcement is not None) # The mid-attack placement after an elimination gets its own chunks
+        if self._chunk_turn != key:
+            self._chunk_turn, self._chunks_used = key, 0
+        chunks_left = max(1, self.placement_chunks - self._chunks_used)
+        self._chunks_used += 1
+        return math.ceil(left_armies / chunks_left)
+
     def _afterstates(self, move, phase):
         """[(probability, outcome, feature vector)] for the positions `move` can lead to; [] if it's illegal."""
         p = self.player
@@ -219,6 +238,9 @@ class ValueAgent(Agent):
                 return []
             outcomes = [(al, dl) for al, dl, _ in roll_outcome_probabilities(att, dfn)] # Same order the dry run used
             return [(b["probability"], o, feature_vector(b["state"], n)) for b, o in zip(branches, outcomes)]
+        if phase == GamePhase.REINFORCEMENT:
+            f = p.place_armies(move, self._place_count, dry_run=True)
+            return [(1.0, None, feature_vector(f, n))] if f is not None else []
         f = p.move_to_func(move, dry_run=True)()
         return [(1.0, None, feature_vector(f, n))] if f is not None else []
 
@@ -256,6 +278,8 @@ class ValueAgent(Agent):
         p = self.player
         if move is STOP:
             return p.end_phase()
+        if phase == GamePhase.REINFORCEMENT:
+            return p.place_armies(move, self._place_count)
         return p.move_to_func(move, phase=phase)()
 
     @staticmethod

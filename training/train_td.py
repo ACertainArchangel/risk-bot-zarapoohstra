@@ -150,6 +150,7 @@ def main():
     ap.add_argument("--kind", choices=["linear", "mlp"], required=True)
     ap.add_argument("--run", default="overnight")
     ap.add_argument("--last-iters", type=int, default=3, help="use data from the most recent N collection iterations")
+    ap.add_argument("--max-games", type=int, default=600, help="newest seat-games used (TD holds every realized state in memory)")
     ap.add_argument("--imitation", action="store_true", help="run the imitation stage first")
     ap.add_argument("--imitation-epochs", type=int, default=12, help="held-out agreement with the heuristic kept rising to ~12 epochs")
     ap.add_argument("--td-epochs", type=int, default=8)
@@ -164,8 +165,8 @@ def main():
 
     lr = a.lr if a.lr is not None else (3e-3 if a.kind == "linear" else 1e-3)
     data_dir = os.path.join(ROOT, "training_data", a.run)
-    files = list_files(data_dir, last_iters=a.last_iters)
-    print(f"[train_td {a.kind}] {len(files)} seat-games from {data_dir} (last {a.last_iters} iters)", flush=True)
+    files = list_files(data_dir, last_iters=a.last_iters)[-a.max_games:]
+    print(f"[train_td {a.kind}] {len(files)} seat-games from {data_dir} (last {a.last_iters} iters, newest {a.max_games} at most)", flush=True)
     if not files:
         return
     t0 = time.time()

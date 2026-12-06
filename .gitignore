@@ -10,3 +10,7 @@ old/*
 training_data/
 runs/
 weights/*/snapshots/
+weights/archive_*/
+*infra/*
+*.terraform.*
+*env.*

@@ -1,0 +1,15 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+
+aws_region            = "us-east-1"
+billing_threshold_usd = 200
+
+# The collection box: true to work, false to destroy (box.sh pull first).
+enable_box = false
+
+# Sized by the Spot vCPU quota (L-34B43A08): c7a.8xlarge = 32 cores, c7a.48xlarge = 192.
+instance_type  = "c7a.8xlarge"
+root_volume_gb = 100
+
+# Required when enable_box = true:
+# admin_cidr     = "203.0.113.7/32"          # your IP (curl -s ifconfig.me)
+# ssh_public_key = "ssh-ed25519 AAAA... you" # cat ~/.ssh/id_ed25519.pub

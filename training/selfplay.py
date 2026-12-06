@@ -119,7 +119,8 @@ def play_game(args) -> dict:
                     model = M.load_model(spec["kind"], cfg["weights_dir"], tag=spec["tag"])
                     temp = cfg["train_temperature"] if spec["role"] == "learner" else 0.0
                 agents[pid] = ValueAgent(player, model=model, kind=spec["kind"], top_k=cfg["top_k"], temperature=temp,
-                                         expectation=cfg["expectation"], recorder=rec, chatter=cfg["chatter"], rng=np_rng)
+                                         expectation=cfg["expectation"], recorder=rec, chatter=cfg["chatter"], rng=np_rng,
+                                         placement_chunks=cfg.get("placement_chunks", 3))
 
         t0 = time.perf_counter()
         loops = 0
@@ -175,7 +176,7 @@ def collect(cfg: dict, games: int, workers: int, log_path: str, start_idx: int =
 def default_config(**overrides) -> dict:
     cfg = dict(run="overnight", iter=0, mode="selfplay", players=4, learners=2, kinds=list(LEARNER_KINDS),
                p_random=0.15, p_snapshot=0.35, train_temperature=0.3, top_k=4, expectation="outcomes",
-               territory_cards=False, chatter=True, seed=0, round_cap=ROUND_CAP, weights_dir=os.path.join(ROOT, "weights"),
+               territory_cards=False, chatter=True, seed=0, placement_chunks=3, round_cap=ROUND_CAP, weights_dir=os.path.join(ROOT, "weights"),
                data_root=os.path.join(ROOT, "training_data"))
     cfg.update(overrides)
     cfg["data_dir"] = os.path.join(cfg["data_root"], cfg["run"])

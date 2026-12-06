@@ -1,0 +1,9 @@
+# Versions the project was developed and trained with (Python 3.13). On Linux, install torch from the CPU wheel
+# index first, or pip pulls ~3 GB of CUDA libraries:
+#   pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+#   pip install -r requirements.txt
+numpy==2.4.1
+scipy==1.17.1
+scikit-learn==1.8.0
+joblib==1.5.3
+torch==2.10.0
