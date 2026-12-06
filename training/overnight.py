@@ -91,6 +91,94 @@ def train_all(run: str, run_dir: str, tag: str, imitation: bool, last_iters: int
         log(run_dir, f"  trainer {kind}: exit {code}")
 
 
+def _have_weights(weights_dir: str, n: int) -> bool:
+    return all(os.path.isdir(os.path.join(weights_dir, k, "snapshots", f"iter{n:03d}")) for k in LEARNER_KINDS)
+
+
+def continuous(a, run_dir: str, cfg_base: dict, it: int, deadline: float, weights_dir: str):
+    """Self-play without iteration barriers: keep every worker busy, each new game starting from the newest weights,
+    and retrain in a background thread every --games-per-iter finished games. Iteration-barrier collection left most
+    cores idle for hours waiting on the slowest game (one took 2.9 h); here a slow game only occupies its own worker.
+
+    A game is filed under the iteration whose weights it started with (training_data/<run>/iter_NNN), so the
+    trainers' --last-iters window still means "games from the last N weight generations"."""
+    import queue
+    import threading
+    from multiprocessing import get_context
+    from training.selfplay import play_game
+
+    log_path = os.path.join(run_dir, "selfplay_log.jsonl")
+    done: "queue.Queue[dict]" = queue.Queue()
+    ctx = get_context("spawn")
+    pool = ctx.Pool(a.workers, maxtasksperchild=4)
+    in_flight = 0
+    serial = 0 # Game index within the current iteration
+    since_train = 0 # Games finished since the last training started
+    trainer = None
+    bump = True # Whether the running training starts a new iteration when it finishes
+    stats = {"ok": 0, "failed": 0, "wins": {}}
+
+    def submit():
+        nonlocal in_flight, serial
+        cfg = default_config(iter=it, mode="selfplay", learners=2, seed=it, **cfg_base)
+        idx = it * 100000 + serial
+        serial += 1
+        pool.apply_async(play_game, ((idx, cfg),), callback=lambda r, i=it: done.put(dict(r, iter=i)),
+                         error_callback=lambda e, i=it, g=idx: done.put({"game": g, "ok": False, "error": repr(e), "iter": i}))
+        in_flight += 1
+
+    log(run_dir, f"continuous self-play from iteration {it}: {a.workers} workers, retrain every {a.games_per_iter} games")
+    if not _have_weights(weights_dir, it):
+        # Resumed with data for iteration it-1 but no weights trained on it yet (weights iterN = what iteration N
+        # plays with): train them now, in the background, while games start on the newest weights there are.
+        log(run_dir, f"training -> iter{it:03d} (catch-up, in the background)")
+        trainer = threading.Thread(target=train_all, args=(a.run, run_dir, f"iter{it:03d}", False, a.last_iters, deadline), daemon=True)
+        trainer.start()
+        bump = False
+    try:
+        while True:
+            if trainer is not None and not trainer.is_alive():
+                trainer = None
+                if bump:
+                    it, serial = it + 1, 0
+                bump = True
+                log(run_dir, f"iteration {it}: new weights live (games in progress finish on the old ones); "
+                             f"so far {stats['ok']} ok / {stats['failed']} failed; winners {json.dumps(stats['wins'])}")
+            accepting = time.time() < deadline
+            while accepting and in_flight < a.workers:
+                submit()
+            if in_flight == 0:
+                break
+            try:
+                res = done.get(timeout=30)
+            except queue.Empty:
+                continue
+            in_flight -= 1
+            res["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            with open(log_path, "a") as f:
+                f.write(json.dumps(res) + "\n")
+            if res["ok"]:
+                stats["ok"] += 1
+                stats["wins"][res["winner_kind"]] = stats["wins"].get(res["winner_kind"], 0) + 1
+                print(f"[iter {res['iter']}] game {res['game']:6d}: {res['seconds']:7.1f}s rounds {res['rounds']:3d} "
+                      f"winner {res['winner_kind']:<18}", flush=True)
+            else:
+                stats["failed"] += 1
+                log(run_dir, f"  game {res['game']} failed: {res.get('error', '')[:300]}")
+            since_train += 1
+            if trainer is None and accepting and since_train >= a.games_per_iter:
+                since_train = 0
+                tag = f"iter{it + 1:03d}"
+                log(run_dir, f"training -> {tag} (in the background; {in_flight} games keep running)")
+                trainer = threading.Thread(target=train_all, args=(a.run, run_dir, tag, False, a.last_iters, deadline), daemon=True)
+                trainer.start()
+    finally:
+        pool.terminate()
+        pool.join()
+    if trainer is not None:
+        trainer.join()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", default="overnight")
@@ -101,6 +189,8 @@ def main():
     ap.add_argument("--last-iters", type=int, default=3)
     ap.add_argument("--top-k", type=int, default=4)
     ap.add_argument("--temperature", type=float, default=0.3)
+    ap.add_argument("--barrier", action="store_true",
+                    help="old behaviour: each iteration waits for all its games before training (idles cores on slow games)")
     a = ap.parse_args()
 
     run_dir = os.path.join(ROOT, "runs", a.run)
@@ -121,6 +211,10 @@ def main():
     cfg_base = dict(run=a.run, top_k=a.top_k, train_temperature=a.temperature)
     data_dir = default_config(**cfg_base)["data_dir"]
     it = next_iter(data_dir)
+    if it > 0 and not a.barrier:
+        continuous(a, run_dir, cfg_base, it, deadline, weights_dir)
+        log(run_dir, "done (deadline reached)")
+        return
     while time.time() < deadline:
         mode = "imitation" if it == 0 else "selfplay"
         games = a.games_first if it == 0 else a.games_per_iter
