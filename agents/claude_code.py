@@ -31,6 +31,7 @@ class ClaudeCodeAgent(LLMAgent):
         kwargs.setdefault("max_calls_per_turn", 300)  # A person can take as many decisions as they like
         kwargs.setdefault("max_attack_decisions", 60)
         kwargs.setdefault("max_attempts", 3)
+        kwargs.setdefault("talk_per_turn", 10)  # LLMAgent's default of 1 only offers chat on a turn's first decision
         super().__init__(player, **kwargs)
         self.reply_timeout = reply_timeout
         self._cond = threading.Condition()
