@@ -9,12 +9,14 @@ old/*
 # Training outputs (large; regenerate with training/overnight.py)
 training_data/
 runs/
-weights/*/snapshots/
-weights/archive_*/
 *infra/*
 *.terraform.*
 *env.*
 # Tournament database WAL side files (the .sqlite itself holds results)
 tournaments/*.sqlite-wal
 tournaments/*.sqlite-shm
-weights-lite/*/snapshots/
+
+# Model weights: every retrain writes new files (the forests ~20 MB each), so none are tracked. The snapshots used
+# in the report get force-added (git add -f weights-lite/<kind>/snapshots/iterNNN) or attached to a release.
+weights/
+weights-lite/
