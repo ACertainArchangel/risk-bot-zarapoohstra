@@ -61,23 +61,27 @@ def _fill(schema, x, out, i):
 
 
 @lru_cache(maxsize=None)
-def _reference(num_players: int):
-    """(schema, names) from a fresh game's features. Built once per process per player count (~0.2 s)."""
+def _reference(num_players: int, lite: bool = False):
+    """(schema, names) from a fresh game's features. Built once per process per player count and feature set (~0.2 s)."""
     from .highlevel import GameHighLevel # Lazy: highlevel imports features, which imports this package
+    from .features import feature_set
     game = GameHighLevel(num_players)
-    features = game.get_features(game.current_player.player)
+    with feature_set(lite):
+        features = game.get_features(game.current_player.player)
     schema = _schema_of(features)
     return schema, tuple(_names(schema))
 
 
-def feature_names(num_players: int) -> tuple:
-    """Names of the vector's entries, e.g. 'players[1]/income' or 'players[0]/post_own_optimal_rampage_feature_subset/players[2]/territories'."""
-    return _reference(num_players)[1]
+def feature_names(num_players: int, lite: bool = False) -> tuple:
+    """Names of the vector's entries, e.g. 'players[1]/income' or 'players[0]/post_own_optimal_rampage_feature_subset/players[2]/territories'.
+    lite: the search-free subset (riskgamelib.features.feature_set); each of its names is also a full-set name."""
+    return _reference(num_players, bool(lite))[1]
 
 
-def feature_vector(features: dict, num_players: int) -> np.ndarray:
-    """get_features' dict (from the acting player's point of view) -> float32 vector of len(feature_names(num_players))."""
-    schema, names = _reference(num_players)
+def feature_vector(features: dict, num_players: int, lite: bool = False) -> np.ndarray:
+    """get_features' dict (from the acting player's point of view) -> float32 vector of len(feature_names(num_players, lite)).
+    lite must match the feature set the dict was computed with."""
+    schema, names = _reference(num_players, bool(lite))
     out = np.zeros(len(names), dtype=np.float64)
     _fill(schema, features, out, 0)
     np.clip(out, -CLIP, CLIP, out=out)

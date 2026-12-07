@@ -31,7 +31,8 @@ import numpy as np
 
 from riskgamelib.highlevel import GamePhase
 from riskgamelib.game.combat import CombatEngine, roll_outcome_probabilities
-from riskgamelib.featurize import feature_vector
+from riskgamelib.featurize import feature_vector, feature_names
+from riskgamelib.features import feature_set
 
 from .agent import Agent
 from .heuristic import HeuristicAgent, STOP
@@ -114,7 +115,8 @@ class ValueAgent(Agent):
 
     def __init__(self, player, model=None, kind: str = "value", top_k: int = 4, temperature: float = 0.0,
                  expectation: str = "outcomes", recorder: Optional[DecisionRecorder] = None, chatter: bool = True,
-                 delay: float = 0.0, rng: Optional[np.random.Generator] = None, placement_chunks: Optional[int] = 3):
+                 delay: float = 0.0, rng: Optional[np.random.Generator] = None, placement_chunks: Optional[int] = 3,
+                 lite: Optional[bool] = None):
         super().__init__(player)
         if expectation not in ("outcomes", "position"):
             raise ValueError("expectation must be 'outcomes' or 'position'")
@@ -133,6 +135,12 @@ class ValueAgent(Agent):
         self.advisor = HeuristicAgent(player, noise=0.0, fixation_chance=0.0) # Shortlists candidates; also plays SETUP and the 1-candidate cases
         self._chatted_round = None
         self.stats = {"decisions": 0, "scored": 0, "positions": 0, "seconds": 0.0}
+        # Feature set: lite (search-free, riskgamelib.features.feature_set) or full. Default: whatever the model was
+        # trained on, read from its feature names; full when that's unknown (no model, or a model without names).
+        if lite is None:
+            names = getattr(model, "feature_names", None)
+            lite = names is not None and list(names) == list(feature_names(player.game.num_players, lite=True))
+        self.lite = bool(lite)
 
     # ---- the loop ----
 
@@ -223,11 +231,16 @@ class ValueAgent(Agent):
 
     def _afterstates(self, move, phase):
         """[(probability, outcome, feature vector)] for the positions `move` can lead to; [] if it's illegal."""
+        with feature_set(self.lite): # The engine's dry runs featurize through board_features
+            return self._afterstates_inner(move, phase)
+
+    def _afterstates_inner(self, move, phase):
         p = self.player
+        lite = self.lite
         n = self.game.num_players
         if move is STOP:
             f = p.end_phase(dry_run=True)
-            return [(1.0, None, feature_vector(f, n))] if f is not None else []
+            return [(1.0, None, feature_vector(f, n, lite))] if f is not None else []
         if phase == GamePhase.ATTACK:
             frm, to = move
             tm = self.game.game.territory_manager
@@ -237,12 +250,12 @@ class ValueAgent(Agent):
             if not branches:
                 return []
             outcomes = [(al, dl) for al, dl, _ in roll_outcome_probabilities(att, dfn)] # Same order the dry run used
-            return [(b["probability"], o, feature_vector(b["state"], n)) for b, o in zip(branches, outcomes)]
+            return [(b["probability"], o, feature_vector(b["state"], n, lite)) for b, o in zip(branches, outcomes)]
         if phase == GamePhase.REINFORCEMENT:
             f = p.place_armies(move, self._place_count, dry_run=True)
-            return [(1.0, None, feature_vector(f, n))] if f is not None else []
+            return [(1.0, None, feature_vector(f, n, lite))] if f is not None else []
         f = p.move_to_func(move, dry_run=True)()
-        return [(1.0, None, feature_vector(f, n))] if f is not None else []
+        return [(1.0, None, feature_vector(f, n, lite))] if f is not None else []
 
     def _values(self, cands, vectors):
         """V̄ for each candidate."""

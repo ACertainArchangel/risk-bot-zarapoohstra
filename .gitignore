@@ -14,3 +14,7 @@ weights/archive_*/
 *infra/*
 *.terraform.*
 *env.*
+# Tournament database WAL side files (the .sqlite itself holds results)
+tournaments/*.sqlite-wal
+tournaments/*.sqlite-shm
+weights-lite/*/snapshots/

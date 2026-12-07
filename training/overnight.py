@@ -12,6 +12,10 @@ The overnight loop: collect self-play games, train all four value models, snapsh
 Resumable: the next iteration number comes from training_data/<run>/. Everything is logged under runs/<run>/.
 
 Usage: python3 -m training.overnight --run overnight --until 09:00 --workers 6
+       python3 -m training.overnight --lite --until "2026-12-07 12:00" --workers 8 --games-per-iter 200
+--lite: the search-free feature set (riskgamelib.features.feature_set), ~100x cheaper per position, with its own
+weights-lite/, training_data/lite/ and runs/lite/ (run name "lite" unless --run is given), so it never touches the
+full-feature models.
 (On the M5 MacBook Pro, 4 performance + 6 efficiency cores, 6 workers gave ~4x one worker; 8 gave ~2.3x.)
 """
 
@@ -44,11 +48,11 @@ def log(run_dir: str, msg: str):
         f.write(line + "\n")
 
 
-def ensure_weights(weights_dir: str, run_dir: str, num_players: int = 4):
+def ensure_weights(weights_dir: str, run_dir: str, num_players: int = 4, lite: bool = False):
     """Random-init weights for any kind that has none yet."""
     from agents import models as M
     from riskgamelib.featurize import feature_names
-    names = list(feature_names(num_players))
+    names = list(feature_names(num_players, lite=lite))
     for kind in LEARNER_KINDS:
         if os.path.isdir(os.path.join(weights_dir, kind, "current")):
             continue
@@ -62,17 +66,25 @@ def next_iter(data_dir: str) -> int:
     return max(nums) + 1 if nums else 0
 
 
+TRAIN_OPTS = {} # Set by main(): weights_dir, max_games_td, max_games_fvi (None = the trainers' defaults)
+
+
 def train_all(run: str, run_dir: str, tag: str, imitation: bool, last_iters: int, deadline: float):
     """Launch the four trainers in parallel; wait (bounded by the deadline)."""
     procs = []
+    common = ["--run", run, "--last-iters", str(last_iters), "--tag", tag, "--weights-dir", TRAIN_OPTS["weights_dir"]]
     for kind in TD_KINDS:
-        cmd = [sys.executable, "-m", "training.train_td", "--kind", kind, "--run", run, "--last-iters", str(last_iters), "--tag", tag]
+        cmd = [sys.executable, "-m", "training.train_td", "--kind", kind, *common]
+        if TRAIN_OPTS.get("max_games_td"):
+            cmd += ["--max-games", str(TRAIN_OPTS["max_games_td"])]
         if imitation:
             cmd.append("--imitation")
         procs.append((kind, cmd))
     for kind in FVI_KINDS:
-        procs.append((kind, [sys.executable, "-m", "training.train_fvi", "--kind", kind, "--run", run,
-                             "--last-iters", str(last_iters), "--tag", tag]))
+        cmd = [sys.executable, "-m", "training.train_fvi", "--kind", kind, *common]
+        if TRAIN_OPTS.get("max_games_fvi"):
+            cmd += ["--max-games", str(TRAIN_OPTS["max_games_fvi"])]
+        procs.append((kind, cmd))
     running = []
     env = dict(os.environ, OMP_NUM_THREADS="2", PYTHONUNBUFFERED="1")
     for kind, cmd in procs:
@@ -181,7 +193,11 @@ def continuous(a, run_dir: str, cfg_base: dict, it: int, deadline: float, weight
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", default="overnight")
+    ap.add_argument("--run", default=None, help='run name (default: "overnight", or "lite" with --lite)')
+    ap.add_argument("--lite", action="store_true", help="search-free feature set, separate weights-lite/ and data")
+    ap.add_argument("--selfplay-round-cap", type=int, default=None, help="round cap for self-play games (default 60)")
+    ap.add_argument("--max-games-td", type=int, default=None, help="newest seat-games the TD trainers use")
+    ap.add_argument("--max-games-fvi", type=int, default=None, help="newest seat-games the FVI trainers use")
     ap.add_argument("--until", default="09:00", help="when to stop starting new work: local time HH:MM (next occurrence) or 'YYYY-MM-DD HH:MM'")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--games-first", type=int, default=24, help="imitation games in iteration 0")
@@ -192,10 +208,12 @@ def main():
     ap.add_argument("--barrier", action="store_true",
                     help="old behaviour: each iteration waits for all its games before training (idles cores on slow games)")
     a = ap.parse_args()
+    a.run = a.run or ("lite" if a.lite else "overnight")
 
     run_dir = os.path.join(ROOT, "runs", a.run)
     os.makedirs(run_dir, exist_ok=True)
-    weights_dir = os.path.join(ROOT, "weights")
+    weights_dir = os.path.join(ROOT, "weights-lite" if a.lite else "weights")
+    TRAIN_OPTS.update(weights_dir=weights_dir, max_games_td=a.max_games_td, max_games_fvi=a.max_games_fvi)
     now = dt.datetime.now()
     if " " in a.until.strip(): # A full date and time, for runs longer than a day
         end = dt.datetime.strptime(a.until.strip(), "%Y-%m-%d %H:%M")
@@ -207,8 +225,10 @@ def main():
     deadline = end.timestamp()
     log(run_dir, f"overnight run '{a.run}' until {end:%Y-%m-%d %H:%M} with {a.workers} workers")
 
-    ensure_weights(weights_dir, run_dir)
-    cfg_base = dict(run=a.run, top_k=a.top_k, train_temperature=a.temperature)
+    ensure_weights(weights_dir, run_dir, lite=a.lite)
+    cfg_base = dict(run=a.run, top_k=a.top_k, train_temperature=a.temperature, lite=a.lite, weights_dir=weights_dir)
+    if a.selfplay_round_cap:
+        cfg_base["selfplay_round_cap"] = a.selfplay_round_cap
     data_dir = default_config(**cfg_base)["data_dir"]
     it = next_iter(data_dir)
     if it > 0 and not a.barrier:

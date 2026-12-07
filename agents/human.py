@@ -84,6 +84,13 @@ class HumanAgent(Agent):
         if open_browser:
             webbrowser.open_new_tab(self.url)
 
+    def shutdown(self, linger: float = 15.0):
+        """Keep the final board up for `linger` seconds, then free the port (for the next game)."""
+        import time
+        time.sleep(linger)
+        self.server.shutdown()
+        self.server.server_close()
+
     def loop(self):
         """Play this player's turn from the browser; returns once the turn (or the game) is over."""
         while self.my_turn():

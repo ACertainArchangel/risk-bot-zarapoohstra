@@ -1,0 +1,28 @@
+{
+ "format_version": 1,
+ "kind": "extratrees",
+ "n_features": 1414,
+ "hparams": {
+  "n_estimators": 100,
+  "max_features": 0.1,
+  "min_samples_leaf": 20,
+  "max_depth": null,
+  "bootstrap": false,
+  "max_samples": null,
+  "n_jobs": -1,
+  "random_state": 0
+ },
+ "feature_names_sha1": "b93e126e16bfad078e7f0509bf34f4549cd2503c",
+ "has_feature_names": true,
+ "weights_file": "forest.joblib",
+ "created": "2026-12-06T04:36:27+0000",
+ "created_unix": 1796531787.879166,
+ "info": {
+  "tag": "iter006",
+  "files": 160,
+  "transitions": 29287,
+  "fvi_iters": 3,
+  "gamma": 1.0,
+  "fvi_trained": true
+ }
+}

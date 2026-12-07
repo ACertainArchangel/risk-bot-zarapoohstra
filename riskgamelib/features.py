@@ -38,20 +38,48 @@ def _conquer_odds(*armies) -> float:
 # search, so the values are identical. Boards aren't mutated during a call (_conquer deep-copies).
 _LEG_MEMO = threading.local()
 _LEG_MEMO_CAP = 150_000 # Entries per call (~0.5 KB each); past it legs are computed but no longer stored
+# (source armies, defenders along the path...) -> (dist, P), for plain int armies; process-wide and kept between
+# calls (pure values, so threads may share it). Cleared whole when full: ~0.5 KB an entry.
+_DIST_CACHE = {}
+_DIST_CACHE_CAP = 200_000
 
 def _expected(armies) -> float:
     """E[armies]; same value as ArmyDistribution.of(armies).mean, without building a point mass for an int."""
     return armies.mean if isinstance(armies, ArmyDistribution) else float(armies)
 
+# The "lite" feature set: per player only the search-free base features (+ the board summary over them). ~100x
+# cheaper than the full set, for training on many more games. Every lite name is also a full-set name, with the same
+# value. Switched per thread with `feature_set(lite=True)`, so the engine's dry runs (which call get_features with
+# no options) follow the agent that asked for them.
+_FEATURE_SET = threading.local()
+
+class feature_set:
+    """with feature_set(lite=True): board_features calls in this thread (dry runs included) compute the lite set."""
+    def __init__(self, lite: bool = True):
+        self.lite = bool(lite)
+    def __enter__(self):
+        self.prev = getattr(_FEATURE_SET, "lite", False)
+        _FEATURE_SET.lite = self.lite
+        return self
+    def __exit__(self, *exc):
+        _FEATURE_SET.lite = self.prev
+
 def board_features(game, order: list, min_probability: float = 0.01,
-                   search_budget: int = 4000, scenario_probability: float = 0.1) -> dict:
+                   search_budget: int = 4000, scenario_probability: float = 0.1, lite: bool | None = None) -> dict:
     """
     The whole enchilada: board-wide features, player features, and hypothetical feature subsets for each player after their best rampage and after each continent sweep.
     min_probability prunes legs in the searches; scenario_probability is the least P(whole plan happens) for the post-rampage board.
+    lite: only the search-free base features per player (default: the thread's feature_set, normally the full set).
     """
 
     if isinstance(order[0], Player):
         order = list(map(lambda p: p.player_id, order))
+
+    if lite is None:
+        lite = getattr(_FEATURE_SET, "lite", False)
+    if lite:
+        players = [_base_features(game, pid) for pid in order]
+        return {"players": players, **_summary(game, order, players)}
 
     outer = getattr(_LEG_MEMO, "boards", None)
     if outer is None:
@@ -279,6 +307,7 @@ class RampageGenerating:
     completion_probability: float
     dist: ArmyDistribution
     ready_to_end: bool
+    akey: tuple | None = None # (source armies, defenders along the path...) when all plain ints: the _DIST_CACHE key
     def freeze(self) -> Rampage:
         return Rampage(
             source=self.source,
@@ -357,7 +386,8 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
         expected_conquests = 0,
         completion_probability = 1,
         dist = ArmyDistribution.of(tm.get_territory(t).army_count),
-        ready_to_end = False
+        ready_to_end = False,
+        akey = None if isinstance(tm.get_territory(t).army_count, ArmyDistribution) else (tm.get_territory(t).army_count,)
     ) for t in my_borders]
 
     # A plan is never likelier than any one of its legs, so legs under scenario_probability can't be in a valid plan.
@@ -389,16 +419,31 @@ def best_conquest(game: GameState, pid: str, goal, min_probability: float = 0.0,
     def grow(leg, terr):
         if memo is None:
             return leg.evolve(terr)
-        key = (*leg.path, terr.name)
-        hit = memo.get(key)
-        if hit is None:
-            dist = leg.dist.attack(terr.army_count)
-            hit = (dist, float(dist.sum()))
-            if _LEG_MEMO.size < _LEG_MEMO_CAP:
-                memo[key] = hit
-                _LEG_MEMO.size += 1
+        a = terr.army_count
+        if leg.akey is not None and not isinstance(a, ArmyDistribution):
+            # Plain-int path: a leg's distribution depends only on the army counts along it, so it's shared across
+            # calls and boards (the afterstates of one decision differ in a territory or two). Same attack() calls
+            # on the same inputs, so the same floats.
+            akey = (*leg.akey, a)
+            hit = _DIST_CACHE.get(akey)
+            if hit is None:
+                dist = leg.dist.attack(a)
+                hit = (dist, float(dist.sum()))
+                if len(_DIST_CACHE) >= _DIST_CACHE_CAP:
+                    _DIST_CACHE.clear()
+                _DIST_CACHE[akey] = hit
+        else:
+            akey = None
+            key = (*leg.path, terr.name)
+            hit = memo.get(key)
+            if hit is None:
+                dist = leg.dist.attack(a)
+                hit = (dist, float(dist.sum()))
+                if _LEG_MEMO.size < _LEG_MEMO_CAP:
+                    memo[key] = hit
+                    _LEG_MEMO.size += 1
         dist, p = hit
-        return RampageGenerating(leg.source, leg.path + [terr.name], leg.expected_conquests + p, p, dist, False)
+        return RampageGenerating(leg.source, leg.path + [terr.name], leg.expected_conquests + p, p, dist, False, akey)
 
     def children(leg):
         for name in tm.get_territory(leg.path[-1]).adjacent_territories:

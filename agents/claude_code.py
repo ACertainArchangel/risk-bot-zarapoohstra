@@ -6,8 +6,9 @@ notes) is reused unchanged, only the transport differs.
 
 Bridge (127.0.0.1:<port>, default 8765):
 - GET /wait?timeout=S[&system=1]: blocks up to S seconds for a pending prompt. Returns JSON
-  {"id": n, "messages": [...non-system messages...], "system": "..." (only with system=1), "game_over": bool}
-  or {"id": null, ...} on timeout.
+  {"id": n, "messages": [...non-system messages...], "system": "..." (only with system=1), "game_over": bool,
+  "eliminated": bool} or {"id": null, ...} on timeout. "eliminated" means this player is out: no more prompts
+  will come, though the game itself may go on.
 - POST /reply {"id": n, "content": "<reply text, the JSON object the prompt asks for>"}: answers prompt n.
 cc_play.py (repo root) wraps both for the command line.
 
@@ -23,6 +24,22 @@ from typing import Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from .llm import LLMAgent
+
+
+def session_prompt(port: int = 8765, root: Optional[str] = None) -> str:
+    """What to paste into a fresh Claude Code session to have it take this seat. It asks the session not to read
+    the project, so its play stays comparable with any other cold session's."""
+    import os
+    root = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return (f"You are taking a seat in a 4-player Risk game through a local bridge. In {root!r}, run\n"
+            f"  python3 cc_play.py wait --system --port {port}\n"
+            f"Read the rules and the decision it prints, then answer with\n"
+            f"  python3 cc_play.py reply <PROMPT ID> '<the JSON object the prompt asks for>' --port {port}\n"
+            f"and run `python3 cc_play.py wait --port {port}` for the next decision (the rules only need reading "
+            f"once). Keep going until it prints GAME OVER or ELIMINATED. A wait can block for minutes while other "
+            f"players move; that is normal, just run it again if it times out. Play to maximise your score as the "
+            f"rules define it. Do not open or search any files in that folder or elsewhere (source code, data, "
+            f"logs): play only from what the prompts show you.")
 
 
 class ClaudeCodeAgent(LLMAgent):
@@ -60,9 +77,11 @@ class ClaudeCodeAgent(LLMAgent):
                 q = parse_qs(url.query)
                 timeout = float(q.get("timeout", ["60"])[0])
                 with agent._cond:
-                    agent._cond.wait_for(lambda: agent._pending is not None or agent.game_over, timeout=timeout)
+                    agent._cond.wait_for(lambda: agent._pending is not None or agent.game_over
+                                         or agent.player.is_eliminated, timeout=timeout)
                     pending = agent._pending
-                    out = {"id": None, "messages": [], "game_over": agent.game_over}
+                    out = {"id": None, "messages": [], "game_over": agent.game_over,
+                           "eliminated": bool(agent.player.is_eliminated and pending is None)}
                     if pending is not None:
                         out["id"] = pending["id"]
                         out["messages"] = [m for m in pending["messages"] if m["role"] != "system"]
@@ -108,3 +127,10 @@ class ClaudeCodeAgent(LLMAgent):
         with self._cond:
             self.game_over = True
             self._cond.notify_all()
+
+    def shutdown(self, linger: float = 3.0):
+        """close(), give waiting clients `linger` seconds to hear it, then free the port (for the next game)."""
+        self.close()
+        time.sleep(linger)
+        self._server.shutdown()
+        self._server.server_close()

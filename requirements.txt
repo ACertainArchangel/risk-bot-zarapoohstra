@@ -7,3 +7,4 @@ scipy==1.17.1
 scikit-learn==1.8.0
 joblib==1.5.3
 torch==2.10.0
+openskill==6.2.0

@@ -27,6 +27,9 @@ if args[0] == "wait":
         if data.get("game_over"):
             print("GAME OVER")
             break
+        if data.get("eliminated"):
+            print("ELIMINATED (the game goes on without you)")
+            break
         if data["id"] is not None:
             if system:
                 print("=== SYSTEM ===\n" + data.get("system", "") + "\n")

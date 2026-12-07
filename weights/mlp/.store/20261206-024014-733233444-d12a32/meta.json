@@ -1,0 +1,50 @@
+{
+ "format_version": 1,
+ "kind": "mlp",
+ "n_features": 1414,
+ "hparams": {
+  "hidden": [
+   256,
+   64
+  ],
+  "activation": "relu",
+  "dropout": 0.0,
+  "last_init_std": 0.001
+ },
+ "feature_names_sha1": "b93e126e16bfad078e7f0509bf34f4549cd2503c",
+ "has_feature_names": true,
+ "weights_file": "weights.pt",
+ "created": "2026-12-06T02:40:14+0000",
+ "created_unix": 1796524814.7334793,
+ "info": {
+  "init": "random",
+  "seed": 0,
+  "standardized": true,
+  "history": [
+   {
+    "tag": "iter001",
+    "files": 48,
+    "imitation": true,
+    "seconds": 34.5,
+    "lam": 0.8,
+    "gamma": 1.0
+   },
+   {
+    "tag": "iter003",
+    "files": 199,
+    "imitation": false,
+    "seconds": 139.5,
+    "lam": 0.8,
+    "gamma": 1.0
+   },
+   {
+    "tag": "iter004",
+    "files": 223,
+    "imitation": false,
+    "seconds": 100.1,
+    "lam": 0.8,
+    "gamma": 1.0
+   }
+  ]
+ }
+}
