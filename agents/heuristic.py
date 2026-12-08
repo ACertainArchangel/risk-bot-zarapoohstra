@@ -180,7 +180,7 @@ class HeuristicAgent(Agent):
         if chat:
             from zarapoohstra.zarapoohsrtra import generate_message  # Only chatting agents need the corpus
             self._babble = generate_message
-            self._babble()  # Builds the trigram table now, not inside the first DM reply on the sender's thread
+            self._babble(override=False)  # Builds the trigram table now, not inside the first DM reply on the sender's thread
 
     # ---- Driving ----
 

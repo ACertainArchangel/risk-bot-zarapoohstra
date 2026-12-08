@@ -12,7 +12,9 @@ Player specs (also the player's name in the database):
                                                         "latest" is resolved to the concrete tag when the run starts
   <kind>-lite@<tag>                                     the same from weights-lite/ (search-free feature set)
   <value spec>:top_k=8,temperature=0.1                  override the evaluation settings (top_k, temperature,
-                                                        expectation, placement_chunks); part of the name
+                                                        expectation, placement_chunks, battles, stages, packages,
+                                                        follow_through); part of the name. battles/stages/packages add
+                                                        attack candidates, follow_through re-rolls free rolls
   llm:<model>[:param=value,...]                         LLMAgent (OPENAI_BASE_URL / OPENAI_API_KEY from the env;
                                                         the key is never stored)
   human[:label][:port=8000]                             you, in the browser (opens a tab per game)

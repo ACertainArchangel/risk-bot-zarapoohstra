@@ -6,6 +6,7 @@ import glob
 import json
 import os
 import re
+import zipfile
 
 import numpy as np
 
@@ -23,7 +24,7 @@ def list_files(data_dir: str, iters=None, kinds=None, roles=None, last_iters: in
     files = []
     for d in dirs:
         for f in sorted(glob.glob(os.path.join(d, "*.npz"))):
-            if f.endswith(".tmp.npz"):
+            if f.endswith(".tmp.npz") or not zipfile.is_zipfile(f): # Truncated copies (an interrupted sync) are skipped
                 continue
             name = os.path.basename(f)[:-4] # g00012_s3_linear_learner
             parts = name.split("_")

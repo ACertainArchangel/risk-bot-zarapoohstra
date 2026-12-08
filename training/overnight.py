@@ -35,7 +35,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from training.selfplay import LEARNER_KINDS, collect, default_config
+from training.selfplay import LEARNER_KINDS, STARK, collect, default_config
 
 TD_KINDS = ("linear", "mlp")
 FVI_KINDS = ("extratrees", "oblique")
@@ -205,6 +205,10 @@ def main():
     ap.add_argument("--last-iters", type=int, default=3)
     ap.add_argument("--top-k", type=int, default=4)
     ap.add_argument("--temperature", type=float, default=0.3)
+    ap.add_argument("--stark", action="store_true",
+                    help="stark raving mad self-play: whole/staged battles, rampage packages, follow-through")
+    ap.add_argument("--package-abort", type=float, default=0.8,
+                    help="with --stark: abort a package when realized + expected conquests < this x the plan (<0: never)")
     ap.add_argument("--barrier", action="store_true",
                     help="old behaviour: each iteration waits for all its games before training (idles cores on slow games)")
     a = ap.parse_args()
@@ -227,6 +231,8 @@ def main():
 
     ensure_weights(weights_dir, run_dir, lite=a.lite)
     cfg_base = dict(run=a.run, top_k=a.top_k, train_temperature=a.temperature, lite=a.lite, weights_dir=weights_dir)
+    if a.stark:
+        cfg_base.update(STARK, package_abort=a.package_abort if a.package_abort >= 0 else None)
     if a.selfplay_round_cap:
         cfg_base["selfplay_round_cap"] = a.selfplay_round_cap
     data_dir = default_config(**cfg_base)["data_dir"]

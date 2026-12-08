@@ -73,6 +73,7 @@ let state = null;       // latest answer from GET /state
 let lastMap = null;     // only reload the iframe when the map actually changed
 let source = null;      // first territory clicked in attack / fortify
 let lastAttack = null;  // [from, to], so "Attack again" can repeat it
+let diceChoice = 3;     // attacker dice per roll (clamped to what the source allows); kept between attacks
 let controlsKey = "";   // the buttons are only rebuilt when this changes, so numbers you type survive polling
 let lastLog = "";       // only redraw the log when it changed
 let lastPhase = "";     // selection is cleared whenever the phase or turn changes
@@ -172,7 +173,7 @@ function onTerritory(name) {
       if (mine) { source = source === name ? null : name; return render(); }
       if (!source) return showMessage("First click one of your territories to attack from", true);
       lastAttack = [source, name];
-      return send({type: "attack", from: source, to: name});
+      return send({type: "attack", from: source, to: name, dice: diceChoice});
     case "FORTIFY":
       if (!mine) return showMessage("Fortify moves armies between your own territories", true);
       if (!source || source === name) { source = source === name ? null : name; return render(); }
@@ -312,8 +313,10 @@ function render() {
   } else if (s.phase === "ATTACK") {
     hint = source ? `Attacking from ${source}: click an enemy neighbour to roll`
                   : "Click your territory to attack from (needs 2+ armies)";
+    controls += `<label>Dice <select onchange="diceChoice = Number(this.value)">${[3, 2, 1].map(d =>
+                   `<option value="${d}"${d === diceChoice ? " selected" : ""}>${d === 3 ? "3 (max)" : d}</option>`).join("")}</select></label>`;
     if (canRepeat)
-      controls += `<button onclick="send({type: 'attack', from: lastAttack[0], to: lastAttack[1]})">Attack ${lastAttack[1]} again</button>`;
+      controls += `<button onclick="send({type: 'attack', from: lastAttack[0], to: lastAttack[1], dice: diceChoice})">Attack ${lastAttack[1]} again</button>`;
     controls += `<button class="secondary" onclick="send({type: 'end_phase'})">Stop attacking</button>`;
   } else if (s.phase === "MOVE_IN") {
     const m = s.move_in;

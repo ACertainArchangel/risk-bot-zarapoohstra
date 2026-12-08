@@ -6,7 +6,17 @@ Decision procedure (writing/EECE5644 Project Proposal, section 3.3):
     V̄(s, a) = V(Σ_o P(o | s, a) · φ(s'_{a,o}))        expectation="position" (ablation: value of the expected position)
     π(a | s) ∝ exp(logit(V̄(s, a)) / T)                 T = 0 means greedy (argmax)
 where o ranges over the roll outcomes of a one-roll attack (one outcome for deterministic moves) and the stop
-action is scored by the position after ending the phase. Placement goes in at most `placement_chunks` (default 3)
+action is scored by the position after ending the phase. Optional extra attack candidates (all off by default), each
+scored exactly over its end states, so a payoff several rolls away is visible:
+    battles=True        each shortlisted attack also as a whole battle (Battle): rolled until the territory falls or the
+                        attacker is down to 1 army; end states: conquered with k armies, or failed with d defenders left
+    stages=True         the same battles with floors (Battle.stop_below at 1/4, 1/2, 3/4 of the attacking stack): committed
+                        until the territory falls or bad luck takes the stack below the floor
+    packages=True       rampage legs from the feature searches (riskgamelib.features.best_conquest) as move packages
+                        (Package): march from a source through a path, moving everything in after each conquest; the
+                        last move-in is left to the next decision. Legs: the best rampage, each unowned continent's
+                        likeliest sweep, each opponent's likeliest elimination
+    follow_through=True a single roll that costs the attacker nothing is rolled again at the same target (no stuttering) Placement goes in at most `placement_chunks` (default 3)
 decisions per turn: each puts ceil(armies left / chunks left) armies on one territory (None = one army at a time, which
 was ~30% of all featurized positions).
 
@@ -25,6 +35,7 @@ import copy
 import math
 import os
 import time
+from functools import lru_cache
 from typing import Optional
 
 import numpy as np
@@ -36,6 +47,70 @@ from riskgamelib.features import feature_set
 
 from .agent import Agent
 from .heuristic import HeuristicAgent, STOP
+
+
+class Battle(tuple):
+    """An attack candidate rolled until the target falls or the attacking territory drops below stop_below armies
+    (2 = all out)."""
+    __slots__ = ()
+
+    def __new__(cls, frm: str, to: str, stop_below: int = 2):
+        return super().__new__(cls, (frm, to, stop_below))
+
+    def __repr__(self):
+        return f"Battle{tuple(self)}"
+
+
+@lru_cache(maxsize=65536)
+def expected_conquests(attackers: int, defenders: tuple) -> float:
+    """Expected conquests of a march from a stack of `attackers` through territories holding `defenders` (in order),
+    all-out battles, moving all but 1 army on after each conquest."""
+    if not defenders or attackers < 2:
+        return 0.0
+    total = 0.0
+    for q, a, d in battle_outcomes(attackers, defenders[0]):
+        if d == 0:
+            total += q * (1.0 + expected_conquests(a - 1, defenders[1:]))
+    return total
+
+
+class Package(tuple):
+    """A rampage leg as one candidate: from `source`, conquer each territory of `path` in order (all-out battles), moving
+    everything but 1 army in after each conquest except the last (that move-in is the next decision). Stops at the
+    first failed battle, and aborts on bad luck (see ValueAgent.package_abort)."""
+    __slots__ = ()
+
+    def __new__(cls, source: str, path: tuple):
+        return super().__new__(cls, (source, tuple(path)))
+
+    def __repr__(self):
+        return f"Package({self[0]} -> {' -> '.join(self[1])})"
+
+
+_roll_probs = lru_cache(maxsize=None)(roll_outcome_probabilities) # Enumerates up to 6^5 rolls: cache it
+
+
+@lru_cache(maxsize=8192)
+def battle_outcomes(attackers: int, defenders: int, min_prob: float = 1e-3, stop_below: int = 2) -> tuple:
+    """((probability, attackers_left, defenders_left), ...) at the end of a battle from `attackers` armies (the
+    attacking territory, including the one that stays) against `defenders`, always rolling the most dice, until the
+    defender is wiped out or the attacker drops below stop_below (>= 2). defenders_left == 0: conquered,
+    attackers_left counted before the move-in. End states below min_prob are dropped and the rest renormalized."""
+    stop_below = max(2, stop_below)
+    frontier, ends = {(attackers, defenders): 1.0}, {}
+    while frontier: # Every roll removes 1-2 armies, so this ends after at most attackers + defenders rounds
+        nxt = {}
+        for (a, d), p in frontier.items():
+            if d == 0 or a < stop_below:
+                ends[(a, d)] = ends.get((a, d), 0.0) + p
+                continue
+            for al, dl, q in _roll_probs(min(3, a - 1), min(2, d)):
+                k = (a - al, d - dl)
+                nxt[k] = nxt.get(k, 0.0) + p * q
+        frontier = nxt
+    kept = {k: p for k, p in ends.items() if p >= min_prob} or ends
+    total = sum(kept.values())
+    return tuple((p / total, a, d) for (a, d), p in sorted(kept.items(), key=lambda kv: (kv[0][1], -kv[0][0])))
 
 try: # The TradML agents' mouthpiece (a Thus Spake Zarathustra x Winnie-the-Pooh trigram)
     from zarapoohstra.zarapoohsrtra import generate_message
@@ -67,8 +142,12 @@ class DecisionRecorder:
     plus scalars reward, seat, num_players, kind, and a JSON 'meta' string.
     """
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, max_branches: Optional[int] = None, branch_mass: float = 0.95):
+        """max_branches: keep at most this many branches per candidate (the likeliest, until branch_mass of the
+        probability is covered; the realized branch is always kept) and renormalize. None keeps them all. Whole
+        battles and packages have up to ~40 end states each, which would otherwise swamp the data."""
         self.path = path
+        self.max_branches, self.branch_mass = max_branches, branch_mass
         self.X, self.branch_prob, self.branch_cand = [], [], []
         self.cand_dec, self.cand_heur, self.cand_stop = [], [], []
         self.dec_chosen, self.dec_realized, self.dec_phase, self.dec_round, self.dec_value = [], [], [], [], []
@@ -79,16 +158,35 @@ class DecisionRecorder:
         """cands: list of dicts with 'probs' (per branch), 'heur_rank', 'stop'; branch_vectors: (B_d, n) float32."""
         d = len(self.dec_chosen)
         cand_base, branch_base = self.n_cands, self.n_branches
+        rows, realized_row, start = [], None, 0
         for c in cands:
             self.cand_dec.append(d); self.cand_heur.append(min(c["heur_rank"], 127)); self.cand_stop.append(c["stop"])
-            for p in c["probs"]:
-                self.branch_prob.append(p); self.branch_cand.append(self.n_cands)
+            probs = np.asarray(c["probs"], np.float64)
+            keep = self._keep(probs, realized_branch - start if start <= realized_branch < start + len(probs) else None)
+            total = probs[keep].sum()
+            for i in keep:
+                if start + i == realized_branch:
+                    realized_row = len(rows)
+                rows.append(start + i)
+                self.branch_prob.append(probs[i] / total); self.branch_cand.append(self.n_cands)
                 self.n_branches += 1
             self.n_cands += 1
-        self.X.append(np.clip(branch_vectors, -FLOAT16_MAX, FLOAT16_MAX).astype(np.float16))
+            start += len(probs)
+        self.X.append(np.clip(branch_vectors[rows], -FLOAT16_MAX, FLOAT16_MAX).astype(np.float16))
         self.dec_chosen.append(cand_base + chosen)
-        self.dec_realized.append(branch_base + realized_branch)
+        self.dec_realized.append(branch_base + realized_row)
         self.dec_phase.append(PHASES.index(phase)); self.dec_round.append(round_); self.dec_value.append(value)
+
+    def _keep(self, probs: np.ndarray, realized: Optional[int]) -> list:
+        """Indices of the branches to record, in their original order."""
+        if self.max_branches is None or len(probs) <= self.max_branches:
+            return list(range(len(probs)))
+        order = np.argsort(-probs, kind="stable")
+        n = min(self.max_branches, int(np.searchsorted(np.cumsum(probs[order]), self.branch_mass * probs.sum())) + 1)
+        keep = set(order[:n].tolist())
+        if realized is not None:
+            keep.add(realized)
+        return sorted(keep)
 
     def save(self, reward: float, seat: int, num_players: int, kind: str, meta: str = "{}") -> Optional[str]:
         if not self.dec_chosen:
@@ -116,7 +214,8 @@ class ValueAgent(Agent):
     def __init__(self, player, model=None, kind: str = "value", top_k: int = 4, temperature: float = 0.0,
                  expectation: str = "outcomes", recorder: Optional[DecisionRecorder] = None, chatter: bool = True,
                  delay: float = 0.0, rng: Optional[np.random.Generator] = None, placement_chunks: Optional[int] = 3,
-                 lite: Optional[bool] = None):
+                 lite: Optional[bool] = None, battles: bool = False, stages: bool = False, packages: bool = False,
+                 follow_through: bool = False, max_packages: int = 24, package_abort: Optional[float] = 0.8):
         super().__init__(player)
         if expectation not in ("outcomes", "position"):
             raise ValueError("expectation must be 'outcomes' or 'position'")
@@ -130,6 +229,14 @@ class ValueAgent(Agent):
         self.delay = delay
         self.rng = rng or np.random.default_rng()
         self.placement_chunks = placement_chunks
+        self.battles = battles # Also offer each shortlisted attack as a whole battle (Battle)
+        self.stages = stages # ... and as battles with floors
+        self.packages = packages # Rampage legs as move packages (Package)
+        self.max_packages = max_packages
+        # Bad luck: a package is abandoned (control back to the model) as soon as conquests so far + expected conquests
+        # still to come drops below package_abort x the plan's expected conquests at the start. None: never abort.
+        self.package_abort = package_abort
+        self.follow_through = follow_through # A single roll that cost nothing is rolled again
         self._chunk_turn, self._chunks_used = None, 0
         self._place_count = 1 # Armies per placement decision, set by step() each REINFORCEMENT decision
         self.advisor = HeuristicAgent(player, noise=0.0, fixation_chance=0.0) # Shortlists candidates; also plays SETUP and the 1-candidate cases
@@ -179,6 +286,8 @@ class ValueAgent(Agent):
         if phase in (GamePhase.ATTACK, GamePhase.FORTIFY):
             stop_rank = next((r for r, (m, _) in enumerate(ranked) if m is STOP), len(ranked))
             shortlist.append((STOP, stop_rank))
+        if phase == GamePhase.ATTACK:
+            shortlist += self._extra_attacks(shortlist)
         self.stats["decisions"] += 1
         if len(shortlist) == 1: # Nothing to decide
             self._play(shortlist[0][0], phase)
@@ -241,6 +350,10 @@ class ValueAgent(Agent):
         if move is STOP:
             f = p.end_phase(dry_run=True)
             return [(1.0, None, feature_vector(f, n, lite))] if f is not None else []
+        if isinstance(move, Battle):
+            return self._battle_afterstates(*move)
+        if isinstance(move, Package):
+            return self._package_afterstates(*move)
         if phase == GamePhase.ATTACK:
             frm, to = move
             tm = self.game.game.territory_manager
@@ -256,6 +369,137 @@ class ValueAgent(Agent):
             return [(1.0, None, feature_vector(f, n, lite))] if f is not None else []
         f = p.move_to_func(move, dry_run=True)()
         return [(1.0, None, feature_vector(f, n, lite))] if f is not None else []
+
+    def _extra_attacks(self, shortlist):
+        """Battle / staged-battle / package candidates for this ATTACK decision, as (move, heuristic rank) pairs (a
+        package gets the rank of the shortlisted attack on its first step, or the stop rank)."""
+        extra = []
+        attacks = [(m, r) for m, r in shortlist if m is not STOP and not isinstance(m, (Battle, Package))]
+        tm = self.game.game.territory_manager
+        if self.battles or self.stages:
+            for (frm, to), r in attacks:
+                a = tm.get_territory(frm).army_count
+                floors = {2} if self.battles else set()
+                if self.stages:
+                    floors |= {max(2, math.ceil(a * f)) for f in (0.25, 0.5, 0.75)}
+                extra += [(Battle(frm, to, s), r) for s in sorted(floors) if s < a]
+        if self.packages:
+            rank = {m: r for m, r in shortlist}
+            stop_rank = rank.get(STOP, len(shortlist))
+            extra += [(pk, rank.get((pk[0], pk[1][0]), stop_rank)) for pk in self._packages()]
+        return extra
+
+    def _packages(self):
+        """Rampage legs (2+ conquests) from the feature searches: the best rampage, each unowned continent's likeliest
+        sweep, each opponent's likeliest elimination, plus each leg's shorter prefixes (2+ conquests: the same march
+        stopping early). Deduplicated, at most max_packages; legs by expected conquests, each followed by its
+        prefixes."""
+        from riskgamelib.features import best_rampage, best_conquest
+        g = self.game.game
+        pid = self.player.player_id
+        legs = list(best_rampage(g, pid, min_probability=0.05, budget=2000))
+        for c, info in g.territory_manager.continents.items():
+            if not g.territory_manager.player_controls_continent(pid, c):
+                legs += best_conquest(g, pid, info["territories"], 0.05, 2000)[1]
+        for q, pl in g.players.items():
+            if q != pid and not pl.is_eliminated and pl.territories:
+                legs += best_conquest(g, pid, list(pl.territories), 0.05, 2000)[1]
+        seen, out = set(), []
+        for leg in sorted(legs, key=lambda l: -l.expected_conquests):
+            path = tuple(leg.path[1:]) if leg.path and leg.path[0] == leg.source else tuple(leg.path)
+            for k in range(len(path), 1, -1):
+                if (leg.source, path[:k]) not in seen:
+                    seen.add((leg.source, path[:k]))
+                    out.append(Package(leg.source, path[:k]))
+            if len(out) >= self.max_packages:
+                break
+        return out[:self.max_packages]
+
+    def _package_afterstates(self, source, path):
+        """[(probability, ("package", step, attackers_left, defenders_left), vector)] over the package's end states:
+        the battle at path[step] failed with d defenders left (attacker down to 1), or every step succeeded
+        (step = len(path), the last conquest with a armies before its move-in). Chained all-out battles, each moving all
+        but 1 army on; built on the engine with forced rolls like _battle_afterstates."""
+        p, n = self.player, self.game.num_players
+        tm = self.game.game.territory_manager
+        src = tm.get_territory(source)
+        if src is None or src.owner != p.player_id or src.army_count < 2:
+            return []
+        if any(tm.get_territory(t) is None or tm.get_territory(t).owner == p.player_id for t in path):
+            return []
+        ends = [] # (prob, step, a, d)
+        frontier = {src.army_count: 1.0} # attackers on the current attacking territory -> probability
+        for step, t in enumerate(path):
+            d0 = tm.get_territory(t).army_count
+            nxt = {}
+            for a, pa in frontier.items():
+                for q, a2, d2 in battle_outcomes(a, d0):
+                    if d2:
+                        ends.append((pa * q, step, a2, d2))
+                    elif step == len(path) - 1:
+                        ends.append((pa * q, len(path), a2, 0))
+                    elif a2 - 1 >= 2:
+                        nxt[a2 - 1] = nxt.get(a2 - 1, 0.0) + pa * q # All but 1 move on
+                    else: # Conquered with nothing left to push on: the package ends here
+                        ends.append((pa * q, step + 1, a2, 0))
+            frontier = {a: q for a, q in nxt.items() if q >= 1e-4}
+        merged = {}
+        for q, step, a, d in ends:
+            merged[(step, a, d)] = merged.get((step, a, d), 0.0) + q
+        kept = {k: q for k, q in merged.items() if q >= 1e-3}
+        total = sum(kept.values())
+        out = []
+        for (step, a, d), q in sorted(kept.items()):
+            # Failed at path[step]: path[:step] passed through. Conquest (d == 0): path[:step - 1] passed through, then
+            # path[step - 1] taken with a armies, its move-in pending. Passing through = a forced 2-vs-1 conquest
+            # leaving 1 army on each side; the engine handles ownership, eliminations and cards.
+            sim = copy.deepcopy(p)
+            g = sim.game.game
+            stm = g.territory_manager
+            frm, ok = source, True
+            for t in (path[:step] if d else path[:step - 1]):
+                stm.get_territory(frm).army_count, stm.get_territory(t).army_count = 2, 1
+                ok, _, _ = g.attack_territory(sim.player_id, frm, t, 1, outcome=(0, 1))
+                if not ok or g.game_phase != GamePhase.ATTACK: # e.g. an elimination's forced trade: not modelled
+                    ok = False
+                    break
+                frm = t
+            if not ok:
+                continue
+            if d:
+                stm.get_territory(frm).army_count, stm.get_territory(path[step]).army_count = 1, d
+            else:
+                t = path[step - 1]
+                stm.get_territory(frm).army_count, stm.get_territory(t).army_count = a, 1
+                ok, _, _ = g.attack_territory(sim.player_id, frm, t, None, outcome=(0, 1))
+                if not ok:
+                    continue
+            out.append((q / total, ("package", step, a, d), feature_vector(sim.get_game_features(), n, self.lite)))
+        return out
+
+    def _battle_afterstates(self, frm, to, stop_below=2):
+        """[(probability, ("battle", attackers_left, defenders_left), vector)] over the battle's end states. A conquest is
+        built as a forced last roll that takes the final defender, so it lands in the same state a real one does
+        (move-in pending, elimination and cards handled by the engine)."""
+        p, n = self.player, self.game.num_players
+        tm = self.game.game.territory_manager
+        src, dst = tm.get_territory(frm), tm.get_territory(to)
+        if src is None or dst is None or src.army_count < 2 or src.owner != p.player_id or dst.owner == p.player_id:
+            return []
+        out = []
+        for prob, a, d in battle_outcomes(src.army_count, dst.army_count, stop_below=stop_below):
+            sim = copy.deepcopy(p)
+            g = sim.game.game
+            s2, d2 = g.territory_manager.get_territory(frm), g.territory_manager.get_territory(to)
+            if d == 0:
+                s2.army_count, d2.army_count = a, 1
+                ok, _, _ = g.attack_territory(sim.player_id, frm, to, None, outcome=(0, 1))
+                if not ok:
+                    return []
+            else:
+                s2.army_count, d2.army_count = a, d
+            out.append((prob, ("battle", a, d), feature_vector(sim.get_game_features(), n, self.lite)))
+        return out
 
     def _values(self, cands, vectors):
         """V̄ for each candidate."""
@@ -291,13 +535,76 @@ class ValueAgent(Agent):
         p = self.player
         if move is STOP:
             return p.end_phase()
+        if isinstance(move, Battle):
+            frm, to, stop_below = move
+            conquered, a, d = self._roll_battle(frm, to, stop_below)
+            return ("battle", a, d)
+        if isinstance(move, Package):
+            return self._march(*move)
         if phase == GamePhase.REINFORCEMENT:
             return p.place_armies(move, self._place_count)
-        return p.move_to_func(move, phase=phase)()
+        result = p.move_to_func(move, phase=phase)()
+        if self.follow_through and phase == GamePhase.ATTACK and isinstance(move, tuple) and len(move) == 2:
+            r, tm = result, self.game.game.territory_manager
+            while (r and r[0] and r[2] is not None and r[2].attacker_losses == 0 and not r[2].territory_conquered
+                   and self.game.game_phase == GamePhase.ATTACK and tm.get_territory(move[0]).army_count >= 2):
+                r = p.attack(*move) # Cost nothing: roll again (the recorded branch stays the first roll)
+        return result
+
+    def _march(self, source, path):
+        """Play a Package roll by roll, aborting on bad luck (package_abort). Returns ("package", step, a, d) like the
+        end states of _package_afterstates."""
+        p = self.player
+        tm = self.game.game.territory_manager
+        defs = [tm.get_territory(t).army_count for t in path]
+        floor = (self.package_abort or 0.0) * expected_conquests(tm.get_territory(source).army_count, tuple(defs))
+        frm, done = source, 0
+        for step, t in enumerate(path):
+            src, dst = tm.get_territory(frm), tm.get_territory(t)
+            while dst.owner != p.player_id:
+                if self.game.game_phase != GamePhase.ATTACK or src.army_count < 2:
+                    return ("package", step, src.army_count, dst.army_count)
+                r = p.attack(frm, t)
+                if not r or r[0] is False:
+                    return ("package", step, src.army_count, dst.army_count)
+                if dst.owner != p.player_id and done + expected_conquests(
+                        src.army_count, (dst.army_count, *defs[step + 1:])) < floor:
+                    return ("package", step, src.army_count, dst.army_count) # Bad luck: re-decide from here
+            done += 1
+            a = src.army_count + dst.army_count # Before the move-in
+            if (step == len(path) - 1 or self.game.game_phase != GamePhase.MOVE_IN
+                    or done + expected_conquests(a - 1, tuple(defs[step + 1:])) < floor):
+                return ("package", step + 1, a, 0) # The move-in (or a mid-attack trade) is the next decision
+            p.move_in(self.game.game.pending_move_in["max"]) # Everything on
+            frm = t
+        return ("package", len(path), 0, 0)
+
+    def _roll_battle(self, frm, to, stop_below):
+        """Roll frm -> to until it falls or frm drops below stop_below. (conquered, attackers, defenders left), the
+        attackers counted before the move-in."""
+        p = self.player
+        tm = self.game.game.territory_manager
+        src, dst = tm.get_territory(frm), tm.get_territory(to)
+        while (self.game.game_phase == GamePhase.ATTACK and dst.owner != p.player_id
+               and src.army_count >= max(2, stop_below)):
+            r = p.attack(frm, to)
+            if not r or r[0] is False:
+                break
+        if dst.owner == p.player_id: # The attackers left before the move-in are split over both now
+            return True, src.army_count + dst.army_count, 0
+        return False, src.army_count, dst.army_count
 
     @staticmethod
     def _realized(cand, result) -> int:
-        """Which branch of the played candidate actually happened (attacks: match the roll's losses)."""
+        """Which branch of the played candidate actually happened (attacks: match the roll's losses; battles: the
+        nearest kept end state)."""
+        if isinstance(result, tuple) and result and result[0] in ("battle", "package"):
+            key = tuple(result[1:]) # battle: (a, d); package: (step, a, d)
+            def dist(o):
+                o = tuple(o[1:])
+                return (o[:-2] != key[:-2], (o[-1] == 0) != (key[-1] == 0),
+                        sum(abs(x - y) for x, y in zip(o[-2:], key[-2:])))
+            return min(range(len(cand["outcomes"])), key=lambda i: dist(cand["outcomes"][i]))
         if len(cand["probs"]) == 1 or result is None or not isinstance(result, tuple) or len(result) < 3 or result[2] is None:
             return 0
         losses = (result[2].attacker_losses, result[2].defender_losses)

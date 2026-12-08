@@ -111,7 +111,8 @@ def play_game(args) -> dict:
             elif spec["kind"] == "heuristic":
                 agents[pid] = HeuristicAgent(player)
             else:
-                rec = DecisionRecorder(os.path.join(out_dir, f"g{game_idx:05d}_s{seat}_{spec['kind']}_{spec['role']}.npz"))
+                rec = DecisionRecorder(os.path.join(out_dir, f"g{game_idx:05d}_s{seat}_{spec['kind']}_{spec['role']}.npz"),
+                                       max_branches=cfg.get("record_branches"))
                 recorders[pid] = (rec, seat, spec)
                 if spec["kind"] == "heuristic-recorder":
                     model, temp = None, 0.0
@@ -120,7 +121,8 @@ def play_game(args) -> dict:
                     temp = cfg["train_temperature"] if spec["role"] == "learner" else 0.0
                 agents[pid] = ValueAgent(player, model=model, kind=spec["kind"], top_k=cfg["top_k"], temperature=temp,
                                          expectation=cfg["expectation"], recorder=rec, chatter=cfg["chatter"], rng=np_rng,
-                                         placement_chunks=cfg.get("placement_chunks", 3), lite=cfg.get("lite", False))
+                                         placement_chunks=cfg.get("placement_chunks", 3), lite=cfg.get("lite", False),
+                                         **{k: cfg[k] for k in STARK_KEYS if k in cfg})
 
         t0 = time.perf_counter()
         loops = 0
@@ -171,6 +173,10 @@ def collect(cfg: dict, games: int, workers: int, log_path: str, start_idx: int =
                       else f"FAILED {res['error'][:120]}")
             print(f"[iter {cfg['iter']}] game {res['game']:5d}: {status}", flush=True)
     return results
+
+
+STARK_KEYS = ("battles", "stages", "packages", "follow_through", "package_abort")  # ValueAgent's extra attack candidates
+STARK = dict(battles=True, stages=True, packages=True, follow_through=True, package_abort=0.8, record_branches=8)
 
 
 def default_config(**overrides) -> dict:

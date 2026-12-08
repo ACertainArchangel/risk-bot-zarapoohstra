@@ -110,7 +110,12 @@ class HumanAgent(Agent):
             ok, traded = p.trade_cards() or (False, [])
             return ok, "; ".join(traded) if ok else "No set of cards to trade"
         elif kind == "attack":
-            result = p.attack(action["from"], action["to"])
+            src = self.game.game.territory_manager.get_territory(action["from"])
+            dice = action.get("dice") # Optional: fewer dice than the most allowed; clamped to 1..max
+            if dice is not None and src is not None:
+                from riskgamelib.game.combat import CombatEngine
+                dice = max(1, min(int(dice), CombatEngine.get_attacker_dice_count(src.army_count)))
+            result = p.attack(action["from"], action["to"], num_dice=dice)
             if result and result[0]:
                 roll = result[2]
                 text = (f"You rolled {roll.attacker_dice}, they rolled {roll.defender_dice}: "

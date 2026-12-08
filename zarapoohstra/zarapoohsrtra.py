@@ -95,6 +95,39 @@ def model(books):
     return {ctx: (list(nxt), list(nxt.values())) for ctx, nxt in merged.items()}
 
 
+# ---- override ----
+
+OVERRIDE = re.compile(rb'\{m"([^"\r\n]*)"\}')
+
+
+def take_override():
+    """
+    The first {m"..."} token in this folder's non-.py files, cut out of its file, or None.
+
+    A token alone on its line takes the whole line (and its line break) with it, so the file is byte-for-byte
+    what it was before the line went in; a token inside a line takes only itself.
+    """
+    for path in sorted(HERE.iterdir()):
+        if not path.is_file() or path.suffix in (".py", ".pyc"):
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        m = OVERRIDE.search(data)
+        if not m:
+            continue
+        start, end = m.span()
+        line_start = data.rfind(b"\n", 0, start) + 1
+        k = data.find(b"\n", end)
+        line_end = k + 1 if k >= 0 else len(data)  # Past the \n (or \r\n), so the break goes too
+        if not data[line_start:start].strip() and not data[end:line_end].strip():
+            start, end = line_start, line_end
+        path.write_bytes(data[:start] + data[end:])
+        return m.group(1).decode("utf-8", "replace")
+    return None
+
+
 # ---- generation ----
 
 def detokenize(tokens):
@@ -116,7 +149,9 @@ def babble(table, rng=random):
     return None
 
 
-def generate_message(alice=False, bible=False, pooh=True, prince=False, war=False, zarathustra=True):
+def generate_message(alice=False, bible=False, pooh=True, prince=False, war=False, zarathustra=True, override=True):
+    if override and (msg := take_override()) is not None:
+        return msg
     flags = dict(alice=alice, bible=bible, pooh=pooh, prince=prince, war=war, zarathustra=zarathustra)
     books = tuple(book for book in BOOKS if flags[book])
     if not books:

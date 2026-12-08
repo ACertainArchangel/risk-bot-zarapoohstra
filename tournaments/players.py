@@ -15,7 +15,10 @@ INTERACTIVE = {"human": 8000, "claude-code": 8765}
 WEIGHTS_DIR = os.path.join(ROOT, "weights")
 
 # Evaluation settings for value agents: greedy (no exploration), same search as in training
-VALUE_EVAL = {"top_k": 4, "temperature": 0.0, "expectation": "outcomes", "placement_chunks": 3}
+# battles / stages / packages / follow_through: extra attack candidates and rules (agents/value_agent.py docstring)
+VALUE_EVAL = {"top_k": 4, "temperature": 0.0, "expectation": "outcomes", "placement_chunks": 3, "battles": False,
+              "stages": False, "packages": False, "follow_through": False,
+              "package_abort": 0.8}
 
 
 def _params(text: str) -> dict:
