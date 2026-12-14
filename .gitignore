@@ -4,7 +4,6 @@
 /riskgamelib.egg-info/*
 riskgamelib.egg-info/
 *.\?.py
-old/*
 
 # Training outputs (large; regenerate with training/overnight.py)
 training_data/
