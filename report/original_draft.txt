@@ -1,0 +1,146 @@
+EECE-5644       Machine Learning and Pattern Recognition2026- Fall
+
+
+
+Risk Bot
+
+
+
+
+
+
+
+
+
+
+Project Group - 04 
+Junha Park
+December 12, 2026
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Department of Electrical and Computer Engineering
+Northeastern University
+Abstract 
+We used four different machine learning models and we have also made it so that we can compare their records against random and rule based agents. We have trained these models by using simulated games, imitation learning and reinforcement learning. We have reviewed their performance through thousands of tournament games to get the most accurate results and to make it non bias. From the information of results we gathered we have learned that the MLP with coordinated attack planning have obtained the highest win rate of 59.34% against two agents which are heuristic agents and one random agent. 
+
+Introduction
+The reason behind choosing the board game risk is because it requires strategic think, probability calculations and decision making in uncertain conditions. The player it self, has multiple options like deciding where to place their armies, which territories to attack and how to defend themselves. Also since the battles are all depended on dice rolls, even a good decision can lead to an bad decision overall. We thought that all these characteristics make the board game Risk an interesting environment to test machine learning algorithms. The main purpose of our project was to figure out if machine learning agents can learn effective strategies and outperform agents that follow manually programed rules that we have created. From this we also wanted to know which machine learning model performs the best and if additional training and strategic planning can improve the performance of the model. What we did to contribute was that we have made simulation environment where we can input different agents so that they can compete against each other to see which one out performs the other. We have also implemented different machine learning models, created a whole new training system and developed a tournament system to compare which agent out perform the other and compare their performances. 
+
+Data Description
+We have made our data by simulating a large amount of Risk games. We have made it so that the game can record information so that during each game it can record the current board, available moves, decision made by the agents and the final outcome. By making this system we were able to generate the large amount of data without having any human players play the game themselves. The features that we have used are numbers of territories controlled, army counts, continent ownership, enemy strength, and the probability of successful attacks. These features have helped the models know whether a player is in a strong or weak position to calculate their next move. We have prepared the data from converting the information of each state of the game into a numerical vector that machine learning model can understand. During the experiment we have replace the missing values with zero so that the model can process the data. Since some of the features had a larger number value than others, we have adjusted them to a similar scale. This has helped prevent features with larger numbers from having too much influence on the training and this also allowed the linear model and MLP to learn effectively. 
+
+Methodology
+How our Risk bot operates is all depended on the agent. Our agent analysis the current state of the game and calculate the possible moves that it can take. Each machine learning agent calculates how much of a good move that would be if it made that move and by using this, it predicts to make an move. This process keeps happening in the background throughout the whole reinforcement, attack and fortification phases. The random agents selects any moves randomly and this helps compare and evaluates the other agents. Then the heuristic agent follows the manually designed strategies which include territory defense, attack probabilities and army placement. This now acts as a guide so that it will imitate to learn off one other. 
+
+The models we used are Linear model, MLP, Extra Trees and Oblique Random Forest and this is the explanation for how we used them. 
+
+Linear Model: It uses logistic regression to make an estimate of the value of the move based off the numerical value from the combination of features. 
+Multilayer Perceptron (MLP): It uses a neural network to learn more links between the game features to evaluate the move from many different factors that influence the game. 
+Extra Trees: It uses randomized decision trees and it combines its predictions to calculate the value of the move. 
+Oblique Random Forest: It uses decision trees that combines the multiple feature values when making a move which makes it so that it makes more complex decisions. 
+
+We train our models by using the heuristic agent to imitate the decisions that linear model and MLP made. Then after that we used temporal difference learning, TD(Lambda), to improve the moves that it makes overtime. The tree based model used a method called fitted value iteration to calculate better moves and even future moves. We also implemented self play where agents can compete against other agents to make new datasets to improve on their moves and strategies. Since every attack is depended on a dice roll, we calculated the probability of different battle outcomes. The agents could calculate the possible outcomes and calculate the value using the equation below. 
+
+E[V(s')]=ipiV(s'i)
+This allows agents to consider both the benefits and risks of an attack.
+
+We have evaluated our models by organizing a tournament where four agents competed in each game. We have tested it by making their starting position random and tested different models against the same type of opponents. We have measured their performance using win rates, average finishing positions and game lengths in the maximum limit of 200 rounds. 
+
+Results
+Table 1
+Model
+Win rate
+Linear
+18.75%
+MLP
+11.25%
+Extra Trees
+2.50%
+Oblique Forest
+2.50%
+
+However, after additional training and improvements to the decision making system, the MLP achieved significantly higher win rates.
+Table 2
+MLP configuration at iteration 255
+Win rate
+Standard MLP
+41.00%
+Full battle evaluation
+47.00%
+Staged battles and follow-through
+45.25%
+Coordinated attack planning
+59.34%
+
+The results mean that the machine learning performance depends on both training and how agents evaluate moves. The MLP benefited from being able to consider multiple attacks from learning in advanced. The results shows that more complicated models do just perform better during earlier stages of the training that we have done. 
+
+Discussion 
+The MLP perform better because the MLP can learn complex relationship between different game features. To take one as an example, having a large amount of army may help, but its effectiveness depends on its location, surrounding enemies, and territory ownership. Coordinated attack planning also allowed the MLP to consider longer term consequences of its decisions. The difficulties that we have encountered while doing this project personally was while developing an tournament system because it had to compare the performance of different agents. Since it involves random dice rolls and different starting positions, the only way to get a good sample size was to simulate a lot of games. I also had to randomize the player order and use consistent opponent combination because it may make me get bias towards a certain agent. Things that we could improve on is having a longer training period, better feature selection and testing more variety of opponents to get better results overall. We can also expand the project by evaluating the LLM agents and introducing negotiation between the players. 
+
+Conclusion. 
+Overall, our project showed that machine learning agents can learn and use effective strategies for playing the board game Risk. Among the setups that we have tested, the MLP with coordinated attack planning have achieved the highest win rate of 59.34%. Our experiment suggest that the model selection, training experience and strategic planning all greatly benefits the agent’s performance. The project also shows all the challenges of applying machine learning to environments involving randomness and multiple players competing. 
+
+Contribution of Each Team member
+During the earlier stages of the project, I was responsible for setting up the mathematical formulas in this project. This is all the calculations of winning battles, estimating troop losses, and evaluating different games situations to help agent make better decisions. 
+I have also worked on implementing a heuristic Risk bot. The bot places troops on the most exposed borders one at a time, trades cards automatically, and moves extra troops from safter territories to the borders. It will calculate the percentage of attacking when it is expected to win above 40% even before capturing its first territory and above 70% after that move. It will also calculate the winrate of the opponent and it will attack if it calculates that the opponent is going to lose more troops after a certain move. I also wrote a tournament script that compares different bots using the steam starting board. The script changes accordingly to who goes first to make the comparisons more fair then it will save the results in to an CSV file. As of now it currently compares up to three different versions of the original heuristic bot. 
+Finally I have set up the game to run in to an web browser including all the features that were added to the game. 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+References 
+[1] AndreasThinks, “ai-at-risk,” GitHub repository. [Online]. Available at https://github.com/AndreasThinks/ai-at-risk 
+[2] R. S. Sutton and A. G. Barto, Reinforcement Learning: An Introduction, 2nd ed. Cambridge, MA, USA: MIT Press, 2018, ch. 12. 
+[3] D. P. Kingma and J. Ba, “Adam: A method for stochastic optimization,” in Proc. 3rd Int. Conf. Learning Representations (ICLR), 2015. Available at https://arxiv.org/abs/1412.6980 
+[4] P. Geurts, D. Ernst, and L. Wehenkel, “Extremely randomized trees,” Machine Learning, vol. 63, no. 1, pp. 3–42, 2006. doi: 10.1007/s10994-006-6226-1. 
+[5] T. M. Tomita et al., “Sparse projection oblique randomer forests,” Journal of Machine Learning Research, vol. 21, no. 104, pp. 1–39, 2020. Available at https://www.jmlr.org/papers/v21/18-664.html 
+[6] D. Ernst, P. Geurts, and L. Wehenkel, “Tree-based batch mode reinforcement learning,” Journal of Machine Learning Research, vol. 6, no. 18, pp. 503–556, 2005. Available at https://www.jmlr.org/papers/v6/ernst05a.html 
+
+Appendix
+The linear model and MLP learned from a game by going working backwards. At each step, the model combines the prediction of the value of the game position calculated in the steps before. 
+Algorithm C.1. Offline TD(λ) returns, adapted from training/data.py.
+def lambda_returns(values_next, reward, lam, gamma=1.0):    T = len(values_next)    G = np.empty(T, dtype=np.float64)    G[-1] = reward    for t in range(T - 2, -1, -1):        G[t] = gamma * ((1 - lam) * values_next[t]                        + lam * G[t + 1])    return G
+For the tree models, it calculates the expected value of the moves by calculating the outcomes of their probabilities. Then it uses the highest calculated value at the next decision as the target to make up for their current step. 
+Algorithm C.2. Targets for one game, adapted from training/train_fvi.py.
+def game_targets(model, g, gamma=1.0):    v = _predict_chunked(model, g[&quot;X&quot;])    vbar = np.bincount(        g[&quot;branch_cand&quot;], weights=g[&quot;branch_prob&quot;] * v,        minlength=len(g[&quot;cand_dec&quot;]))    D = len(g[&quot;dec_chosen&quot;])    best = np.full(D, -np.inf)    np.maximum.at(best, g[&quot;cand_dec&quot;], vbar)    y = np.empty(D)    y[:-1] = gamma * best[1:]    y[-1] = g[&quot;reward&quot;]    return y
+

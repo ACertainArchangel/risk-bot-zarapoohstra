@@ -1,0 +1,531 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\new}[1]{{\color{blue}#1}}
+
+\lstset{language=Python, basicstyle=\ttfamily\small, columns=fullflexible, frame=single, breaklines=true}
+
+\begin{document}
+
+% ---------------------------------------------------------------- title page
+\begin{titlepage}
+\centering
+{\large EECE-5644 Machine Learning and Pattern Recognition\\2026 -- Fall\par}
+\vspace{4cm}
+{\Huge\bfseries A Framework for the Comparison of Risk Bots and the Zarapoohstra Risk Agent\par}
+\vspace{4cm}
+{\large Project Group -- 04\\[0.5em]
+Junha Park\\
+\new{Gabriel Jordaan}\\[1em]
+\new{December 14, 2026}\par}
+\vfill
+{\large Department of Electrical and Computer Engineering\\Northeastern University\par}
+\end{titlepage}
+
+% ---------------------------------------------------------------- abstract
+\section*{Abstract}
+Risk is a two to six player game of strategy under uncertainty, where players place and maneuver their armies to attack enemy territories with an aim of dominating a map of the globe. As far as bots available online go, the most performant available all seem to be heuristic based, and among the bots most commonly discussed as candidates for being the absolute leaders of the pack are the \textit{Risk: Global Domination} Expert Level bot and the \textit{Lux Delux}~\cite{lux} Reaper bot. Even at these upper echelons of commercial AI for Risk, however, an experienced player (one of the authors: G.J.) found that the bots lack foresight and fail to present a challenge. Our goal therefore was to build the strongest Risk agent we could, and measure it fairly against rule-based, random and large-language-model opponents. We trained four models (linear, MLP, extra trees and oblique random forest) to value game positions, first by imitating a heuristic agent and then by training them with reinforcement learning from simulated games via self-play, and after this altered their harness to score multi-move attacks over all their dice outcomes. Over 9{,}000 tournament games, the MLP with the full harness won 84.0\% (95\% CI 77.3--89.0\%) of games against two heuristic agents and one random agent, and beat Claude Sonnet 5.5 at the same table, 130 games to 37. Without the extended harness (scoring individual moves) the same models won between 1\% and 41\%, so the expressiveness of moves that are shown to the model for immediate valuation mattered just as much as the model itself.
+
+
+
+% ---------------------------------------------------------------- introduction
+\section{Introduction}
+We chose Risk because it presents an interesting challenge in that it requires both strategic thinking and reasoning about expected outcomes of stochastic processes. 
+Players have multiple options, like deciding where to place their
+armies, which territories to attack, and how to best defend themselves. Since battles have random outcomes, even a good decision can lead to a bad outcome overall, leading to noisy reward signals that have to be managed carefully.
+We thought that all these characteristics make Risk an interesting environment to test machine learning algorithms such as TD($\lambda$) (for linear and MLP) and Fitted value iteration (for oblique and extra trees). We picked TD($\lambda$) for the MLP and linear bots because
+TD($\lambda$) is known for being well suited to to this very variance problem that the Risk environment has. Consistent with this, the two TD($\lambda$)-trained models were our strongest, though since they also differ from the tree models in model class, we cannot attribute this to the training method alone.
+The main purpose of our project was to figure out
+if machine learning agents can learn effective strategies and outperform agents that follow manually programmed rules
+that we created and to exploit the answer to that question in the creation of the most skilled Risk bot we could. From this we also wanted to know which machine learning model performs the best. 
+To compare our models, we made a simulation environment where we can en masse create matchups of different agents, 
+and store the results of the games to later compute Plackett-Luce model scores and significances for relative skill claims under that model.
+We also found that a good value function is not enough on its own: an agent that scores one roll at a time cannot see a continent three conquests away (under the feature set we used), so we built a harness that offers larger candidate moves as a bundle, selected heuristically. Models trained without the harness were still able to exploit it quite effectively.
+
+% ---------------------------------------------------------------- data
+\section{Data Description}
+All of our data comes from simulated four-player games with no human games used; though we did experiment with giving humans Plackett--Luce scores, it proved too time-intensive for the deadline. Data collection and training alternated in iterations and we ran the whole process on an AWS c7a.48xlarge instance. In iteration 0 the learning seats are played by our heuristic agent (a rule-based player that acts in accordance with the policy described in Section 3.ADD THE HEURISTIC AGENT SECTION), which records the move it chose among the candidates it considered; this is the data for imitation. In every later iteration, two seats are played by the current versions of our models (the same model may fill both seats, which is self-play), and the other two by opponents drawn from a pool: the heuristic agent (50\% chance), a random agent (15\%), or an earlier snapshot of a model (35\%). Seat order is shuffled every game, and the learning seats explore by sampling moves from a softmax over their values (temperature 0.3) rather than always taking the best (this way we can have exploration as well as exploitation; temperature annealing never proved necessary). Over 307 iterations we collected about 167{,}000 games (75 GB). % Which are all still sitting in my S3 note to self purge that sucker
+
+
+For each decision, a seat records the shortlist of candidate moves it considered, and for each candidate, the positions it can lead to with their probabilities from a LUT. It also records which move was chosen and which move the heuristic would have chosen, and the whole game is labelled with its final reward: 1 for a win and 0 otherwise. Collection games stop at 60 rounds, at which point a reward of 0.4 is shared among the surviving players in proportion to their squared share of the armies. A typical player-game records about 215 decisions and 1{,}700 scored positions.
+
+
+Each position is described from the point of view of the player to move by 174 features: 32 for each of the four players (income, territories, share of the armies, cards held, distance to completing each continent, the strength of its front line, and the best attack and worst defense probabilities on each continent), 32 averaged over the opponents, and a few for the phase of the game and whose turn it is. Some features are undefined in some positions, for example a ratio with nothing to divide by; we define these as 0, and clip very large ratios at $\pm 10^6$. Because the features have very different ranges, the linear model and MLP standardize each one to zero mean and unit variance using the training data; the tree models don't need or use this.
+
+% ---------------------------------------------------------------- methodology
+\section{Methodology} 
+\new{\subsection{Agents}} 
+How our Risk bot operates all depends on the agent. The random agent selects any move randomly, and this helps compare
+and evaluate the other agents. Then the heuristic agent follows the manually designed strategies which include territory
+defense, attack probabilities and army placement\new{ (Section~\ref{sec:agents})}.
+
+Our \new{machine learning} agent analyzes the current state of the game and calculates the possible moves that it can
+take. Each machine learning agent calculates how much of a good move that would be if it made that move, and by using
+this, it predicts which move to make. \new{Concretely, a model outputs $V(s) \in (0, 1)$, its estimate of the probability
+that the player to move goes on to win from position $s$. At each decision the heuristic agent shortlists its top $k$
+moves ($k = 16$ in our final agents), plus ending the phase where that is allowed.} Since every attack is dependent on
+dice rolls, we calculated the probability of different battle outcomes\new{ exactly. For a candidate move $a$ that can
+lead to positions $s'_1, s'_2, \dots$ with probabilities $p_1, p_2, \dots$, the agent's score is the expected value}
+\begin{equation}
+  \label{eq:ev}
+  \mathbb{E}[V(s')] = \sum_i p_i\, V(s'_i)
+\end{equation}
+\new{and it plays the candidate with the highest score.} This allows agents to consider both the benefits and risks of an
+attack. \new{This happens at every decision of the reinforcement, attack and fortification phases, with armies placed in
+at most three chunks per turn; card trades and the initial placement of armies are left to the heuristic.}
+
+\new{\subsection{Models}}
+The models we used are Linear model, MLP, Extra Trees and Oblique Random Forest and this is the explanation for how we
+used them.
+\begin{itemize}
+  \item \textbf{Linear Model:} It uses logistic regression to make an estimate of the value of the move based off a weighted combination of the features.
+  \item \textbf{Multilayer Perceptron (MLP):} It uses a neural network to learn more links between the game features to
+    evaluate the move from many different factors that influence the game. \new{Two hidden layers of 256 and 64 ReLU
+    units with a sigmoid output.}
+  \item \textbf{Extra Trees:} It uses randomized decision trees and it combines their predictions to calculate the value
+    of the move~\cite{geurts}. \new{100 trees.}
+  \item \textbf{Oblique Random Forest:} It uses decision trees that combine multiple feature values at each split, which makes it so that it makes more complex decisions~\cite{tomita}.
+\end{itemize}
+
+\new{\subsection{Training}}
+We train our models by \new{first having the linear model and MLP imitate the decisions that the heuristic agent made.
+The candidates of each decision are scored with Equation~\eqref{eq:ev} and passed through a softmax, and the loss is the
+cross-entropy against the move the heuristic chose. The heuristic thus} acts as a guide that the machine learning agents
+imitate to learn off of\new{, which gives them a sensible starting point.}
+Then after that we used temporal difference learning, TD($\lambda$)~\cite{sutton}, to improve the moves that they make
+over time. \new{Each recorded game is turned into targets by working backwards from its final reward: the target for each
+position mixes the model's own estimate of the next position with the target after it (Algorithm A.1, $\lambda = 0.8$,
+no discounting). The model is then trained against these targets with binary cross-entropy and the Adam
+optimizer~\cite{adam}. Because the targets lean on the model's own estimates rather than only on the final result, a lucky
+or unlucky roll late in the game moves them less.}
+
+The tree-based models used a method called fitted value iteration~\cite{ernst} to calculate better moves and even future
+moves. \new{Each iteration refits the trees to one target per decision: the expected value, under the current trees, of
+the best candidate at the player's next decision, or the final reward at the last decision (Algorithm A.2). Unlike
+TD($\lambda$), this uses every candidate the agent considered, not only the move it played.}
+
+\new{Data collection and training alternate in iterations (Section~2). Our final agents use the snapshot from iteration
+267.}
+
+\new{\subsection{Decision harness}
+By default an agent scores single moves: one placement, or one roll of the dice. A payoff several moves away, such as
+taking a continent, is then invisible to it. The harness adds larger candidate moves, each scored exactly over all of
+its end states with Equation~\eqref{eq:ev}:
+\begin{itemize}
+  \item \textbf{Battles:} an attack continued until the territory falls or the attacker runs out of armies.
+  \item \textbf{Stages and follow-through:} the same battles with a stopping floor (a quarter, half or three quarters of
+    the attacking stack), and a free roll repeated at the same target.
+  \item \textbf{Packages:} a chain of conquests from one territory, moving everything forward after each conquest.
+  \item \textbf{Plans:} several chains as one move, for example eliminating an opponent or taking a continent, so the
+    reward at the end (cards, a continent bonus) is in the scored end states.
+  \item \textbf{Combos:} placing every remaining army on one territory, scored together with the attack it makes
+    possible.
+\end{itemize}}
+
+\new{\subsection{Evaluation}}
+We have evaluated our models by organizing a tournament where four agents competed in each game. We have tested it by making their starting positions and turn order random and tested different models against the same type of opponents.
+\new{Every result is stored in one database with the exact model snapshot and settings of each player. A game that
+reaches the limit of 200 rounds is scored by each player's share of the armies. Our main measure is the win rate against
+a fixed table of two heuristic agents and one random agent, with Wilson 95\% confidence intervals and one-sided Fisher
+exact tests between configurations.}
+
+\new{To compare players that never met the same opponents, we also fit one rating to every game at once with the
+Plackett--Luce model~\cite{luce,plackett}. In the winner-only form the probability that player $i$ wins a game is
+\begin{equation}
+  P(i \text{ wins}) = \frac{e^{\theta_i}}{\sum_{j \in \text{game}} e^{\theta_j}},
+\end{equation}
+which matches the game's reward: only the winner scores. We take the MAP estimate with a $\mathcal{N}(0, 3^2)$ prior on
+each $\theta$, fix the heuristic at $\theta = 0$, and get confidence intervals from 200 bootstrap resamples of the games.
+Unlike online rating systems such as OpenSkill~\cite{weng}, this fit does not depend on the order the games were played
+in.}
+
+\new{\subsection{Large language model opponent}
+As an outside reference we played Claude Sonnet 5.5 through the Claude Code command line, one stateless call per
+decision. Each call gets the rules, the board and the legal moves as text, and must answer with one of the moves; after
+three invalid answers the heuristic makes that decision. Before the head-to-head test we fixed its size at 150 games and
+ran the test once, at the end.}
+
+% ---------------------------------------------------------------- agent settings
+\new{\section{Agent Settings}\label{sec:agents}
+\subsection{Heuristic agent}}
+\new{The heuristic agent is our rule-based baseline opponent, the teacher for imitation, and the shortlister of the
+value agents' candidate moves (Section~3.1). It only does army arithmetic and exact battle probabilities, so a decision
+takes about a millisecond.} The bot places troops on the most exposed borders one at a time, trades cards automatically,
+and moves extra troops from safer territories to the borders. It will attack when it is expected to win above 40\%
+before capturing its first territory of the turn and above 70\% after that move. \new{In more detail:
+\begin{itemize}
+  \item \textbf{Threat and exposure:} the threat of an enemy territory is its armies plus its owner's income next turn.
+    A border territory's exposure is its armies divided by the largest adjacent threat, with a little random noise
+    (10\%) so the agent is not fully predictable.
+  \item \textbf{Placement:} half of each turn's armies are defensive and go to the most exposed border, weighted towards
+    continents the agent holds or nearly holds. The other half are offensive and go where the best attack can be
+    made, favouring targets that finish a continent or belong to a weak opponent. If an opponent with three or fewer
+    territories can be swept, the offensive armies are stacked for that elimination.
+  \item \textbf{Attack:} always with the maximum number of dice. Among the attacks above the threshold (40\% before the
+    turn's first conquest, since that earns a card, and 70\% after; also 40\% against a complete enemy continent or a
+    nearly eliminated opponent), it rolls the one most likely to succeed, but only if the attacking territory keeps
+    enough armies to hold against its largest neighbour. This reserve is dropped when the conquest completes or breaks
+    a continent. After each roll it re-evaluates.
+  \item \textbf{Move-in and fortify:} after a conquest that borders an enemy, it moves in everything except the reserve.
+    Fortify moves all but one army from the most populated interior territory to the most exposed connected border.
+\end{itemize}}
+
+\new{\subsection{Random agent}
+The random agent picks uniformly among the legal moves. It never won a game in our tournaments (0 of 9{,}015).}
+
+\new{\subsection{Value agent settings}
+Table~\ref{tab:settings} gives the names of the harness settings (Section~3.4) as they appear in our code and
+command-line tools. Every setting includes the ones above it.
+
+\begin{table}[h]
+\centering
+\caption{Value agent settings.}
+\label{tab:settings}
+\begin{tabular}{ll}
+\toprule
+Setting & Candidate moves scored \\
+\midrule
+Plain                       & the heuristic's top 16 single moves, plus ending the phase \\
+Mad                         & + whole battles \\
+Stark raving mad (``stark'') & + staged battles, follow-through and packages \\
+Stark + plans               & + multi-stack plans \\
+Stark + plans + combos (full harness) & + combos \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Snapshots after iteration 267 were trained on self-play games played with the stark settings rather than plain. They
+did not improve: with the stark settings, iterations 287 and 306 rate $\theta = 0.89$ against 1.34 for iteration 267, so
+our final agents use iteration 267.}
+
+% ---------------------------------------------------------------- results
+\section{Results}
+\new{Table~\ref{tab:kinds} shows the four model kinds after the same training, with and without the decision harness.
+Without it, only the linear model wins a meaningful share of games. With it every kind improves by a wide margin (one-sided
+Fisher $p < 10^{-10}$ for each kind).}
+
+\begin{table}[h]
+\centering
+\caption{\new{Win rate against two heuristic agents and one random agent (95\% Wilson intervals). Iteration 267.}}
+\label{tab:kinds}
+\new{\begin{tabular}{lcc}
+\toprule
+Model & Without harness & With full harness \\
+\midrule
+MLP            & 41.0\% [35.6, 46.6]$^*$ & \textbf{84.0\%} [77.3, 89.0] \\
+Linear         & 25.0\% [17.5, 34.3]     & 77.3\% [70.0, 83.3] \\
+Extra Trees    & \phantom{0}2.0\% [0.6, 7.0]   & 44.0\% [36.3, 52.0] \\
+Oblique Forest & \phantom{0}1.0\% [0.2, 5.4]   & 31.3\% [24.5, 39.1] \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+{\footnotesize $^*$Iteration 255, $n = 300$. Other cells: $n = 100$ without harness, $n = 150$ with it.}}
+\end{table}
+
+After additional training and improvements to the decision-making system, the MLP achieved significantly higher
+win rates. \new{Table~\ref{tab:ladder} adds the harness one piece at a time.}
+
+\begin{table}[h]
+\centering
+\caption{\new{MLP win rate against two heuristic agents and one random agent as the harness is added.}}
+\label{tab:ladder}
+\new{\begin{tabular}{llrc}
+\toprule
+Iteration & Configuration & Games & Win rate \\
+\midrule
+255 & Standard MLP                         & 300 & 41.0\% [35.6, 46.6] \\
+255 & + Full battle evaluation             & 300 & 47.3\% [41.8, 53.0] \\
+255 & + Staged battles and follow-through  & 179 & 45.3\% [38.1, 52.6] \\
+255 & + Packages (attack chains)           & 182 & 59.3\% [52.1, 66.2] \\
+267 & same, 12 more training iterations    & 150 & 65.3\% [57.4, 72.5] \\
+267 & + Plans                              & 150 & 68.7\% [60.9, 75.5] \\
+267 & + Combos (full harness)              & 150 & \textbf{84.0\%} [77.3, 89.0] \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+The results mean that the machine learning performance depends on both training and how agents evaluate moves. The MLP
+benefited from being able to consider multiple attacks in advance. \new{The linear model is close behind
+the MLP once the harness is on (77.3\% against 84.0\%, $p = 0.09$), while the tree models stay well below both.}
+
+\new{\subsection{Ratings across all games}
+Table~\ref{tab:ratings} gives the Plackett--Luce ratings over all 9{,}176 games. A difference of 1 in $\theta$ means
+about $e \approx 2.7$ times the odds of winning a game.}
+
+\begin{table}[h]
+\centering
+\caption{\new{Winner-only Plackett--Luce ratings, heuristic $= 0$ (95\% bootstrap intervals).}}
+\label{tab:ratings}
+\new{\begin{tabular}{lrc}
+\toprule
+Player & Games & $\theta$ \\
+\midrule
+MLP, full harness (267)                 & 628   & \textbf{2.30} [2.11, 2.50] \\
+Linear, full harness (267)              & 311   & 1.75 [1.53, 2.04] \\
+MLP + plans (267)                       & 150   & 1.47 [1.15, 1.79] \\
+MLP + packages (267)                    & 452   & 1.34 [1.07, 1.62] \\
+Claude Sonnet 5.5                       & 193   & 1.14 [0.77, 1.52] \\
+MLP + packages (255)                    & 333   & 1.12 [0.90, 1.33] \\
+MLP + full battles (255)                & 300   & 0.58 [0.36, 0.81] \\
+Extra Trees, full harness (267)         & 310   & 0.55 [0.27, 0.85] \\
+MLP + stages, follow-through (255)      & 179   & 0.50 [0.15, 0.77] \\
+MLP, standard (255)                     & 300   & 0.33 [0.13, 0.59] \\
+Oblique Forest, full harness (267)      & 300   & 0.04 [$-$0.28, 0.32] \\
+Heuristic                               & 17{,}863 & 0 \\
+Linear, standard (267)                  & 100   & $-$0.41 [$-$0.89, $-$0.08] \\
+Extra Trees, standard (267)             & 100   & $-$3.10 [$-$4.92, $-$2.24] \\
+Oblique Forest, standard (267)          & 100   & $-$3.66 [$-$4.92, $-$2.51] \\
+Random                                  & 9{,}015 & never won \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\new{\subsection{Against a large language model}
+Sonnet 5.5 played 193 games. In the 178 games where it sat at the same table as the full-harness MLP, the MLP won 130 and
+Sonnet 37 (sign test $p = 1.3 \times 10^{-13}$). In the planned test over all games the MLP's rating is $1.16$ higher
+(95\% interval $[0.86, 1.54]$, $p < 0.0005$). Sonnet often survives to second place without winning; the MLP more often
+wins outright or is eliminated. The Sonnet games cost about \$259 at list prices (104M input and 5.4M output tokens).}
+
+% ---------------------------------------------------------------- discussion
+\section{Discussion}
+The MLP performs better because the MLP can learn complex relationships between different game features. To take one as
+an example, having a large number of armies may help, but its effectiveness depends on its location, surrounding enemies,
+and territory ownership. Coordinated attack planning also allowed the MLP to consider longer-term consequences of its
+decisions. The difficulty that we have encountered while doing this project personally was developing a tournament system, because it had to compare the performance of different agents. Since it involves random dice rolls and
+different starting positions, the only way to get a good sample size was to simulate a lot of games. I also had to
+randomize the player order and use consistent opponent combinations, because otherwise the results may be biased towards a certain agent. Things that we could improve on are having a longer training period, better feature selection and testing a wider variety of opponents to get better results overall. We can also expand the project by \new{introducing negotiation
+between the players, and by letting the language model agent use the same decision harness.}
+
+% ---------------------------------------------------------------- conclusion
+\section{Conclusion}
+Overall, our project showed that machine learning agents can learn and use effective strategies for playing the board
+game Risk. Among the setups that we have tested, the MLP with coordinated attack planning has achieved the highest
+win rate of \new{84.0\%, and it beats Claude Sonnet 5.5 head to head}. Our experiment suggests that the model selection,
+training experience and strategic planning all greatly benefit the agent's performance. The project also shows all the
+challenges of applying machine learning to environments involving randomness and multiple players competing.
+
+% ---------------------------------------------------------------- contributions
+\section*{Contribution of Each Team Member}
+\new{Each member's statement below is in their own words. The full commit history of our repository is in
+Appendix~\ref{app:commits}. It records who committed each change, not who designed it; commits made with AI assistance
+are listed separately there, tagged with who made them.}
+
+\subsection*{Junha Park}
+During the earlier stages of the project, I was responsible for setting up the mathematical formulas in this project.
+This includes all the calculations of winning battles, estimating troop losses, and evaluating different game situations to help the agents make better decisions.
+
+I have also worked on implementing a heuristic Risk bot\new{ (Section~\ref{sec:agents})}. I also wrote a tournament script that compares different
+bots using the same starting board. The script changes who goes first to make the comparisons more fair, then it will save the results into a CSV file. As of now it currently compares up to three different versions of the
+original heuristic bot.
+
+Finally I have set up the game to run in a web browser including all the features that were added to the game.
+
+\new{\subsection*{Gabriel Jordaan}
+I set up our game environment from the open-source \textit{ai-at-risk} engine~\cite{aiatrisk}: I stripped it down, fixed
+bugs in its core, and wrote a higher-level game API with move generation, exact battle-probability tables, private notes
+and chat. I designed the 174 position features and the attack-chain searches behind them, specified the rules of the
+heuristic agent (Section~\ref{sec:agents}), and built the value agents and their decision harness. I built the training
+pipeline (self-play collection, imitation, TD($\lambda$) and fitted value iteration) and ran it locally and on AWS, along
+with the tournament system and results database and the rating and significance analysis, including the order-free
+Plackett--Luce fit. I also built the large language model agents used as opponents and the browser interface for playing
+against our agents, and co-wrote this report. Much of the implementation, and parts of this report, were written with AI
+assistance (Claude); the commits involved are marked in Appendix~\ref{app:commits}.}
+
+% ---------------------------------------------------------------- references
+\begin{thebibliography}{9}
+\bibitem{aiatrisk} AndreasThinks, ``ai-at-risk,'' GitHub repository. [Online]. Available:
+  \url{https://github.com/AndreasThinks/ai-at-risk}
+\bibitem{sutton} R. S. Sutton and A. G. Barto, \emph{Reinforcement Learning: An Introduction}, 2nd ed. Cambridge, MA,
+  USA: MIT Press, 2018, ch.~12.
+\bibitem{adam} D. P. Kingma and J. Ba, ``Adam: A method for stochastic optimization,'' in \emph{Proc. 3rd Int. Conf.
+  Learning Representations (ICLR)}, 2015. Available: \url{https://arxiv.org/abs/1412.6980}
+\bibitem{geurts} P. Geurts, D. Ernst, and L. Wehenkel, ``Extremely randomized trees,'' \emph{Machine Learning}, vol.~63,
+  no.~1, pp.~3--42, 2006. doi: 10.1007/s10994-006-6226-1.
+\bibitem{tomita} T. M. Tomita \emph{et al.}, ``Sparse projection oblique randomer forests,'' \emph{Journal of Machine
+  Learning Research}, vol.~21, no.~104, pp.~1--39, 2020. Available: \url{https://www.jmlr.org/papers/v21/18-664.html}
+\bibitem{ernst} D. Ernst, P. Geurts, and L. Wehenkel, ``Tree-based batch mode reinforcement learning,'' \emph{Journal of
+  Machine Learning Research}, vol.~6, no.~18, pp.~503--556, 2005. Available:
+  \url{https://www.jmlr.org/papers/v6/ernst05a.html}
+\bibitem{luce} \new{R. D. Luce, \emph{Individual Choice Behavior: A Theoretical Analysis}. New York, NY, USA: Wiley,
+  1959.}
+\bibitem{lux} Sillysoft Games, \emph{Lux Delux}, computer game. [Online]. Available: \url{https://sillysoft.net/lux/}
+\bibitem{plackett} \new{R. L. Plackett, ``The analysis of permutations,'' \emph{Journal of the Royal Statistical
+  Society, Series C (Applied Statistics)}, vol.~24, no.~2, pp.~193--202, 1975.}
+\bibitem{weng} \new{R. C. Weng and C.-J. Lin, ``A Bayesian approximation method for online ranking,'' \emph{Journal of
+  Machine Learning Research}, vol.~12, pp.~267--300, 2011.}
+\end{thebibliography}
+
+% ---------------------------------------------------------------- appendix
+\appendix
+\section*{Appendix A: Algorithms}
+The linear model and MLP learned from a game by working backwards. At each step, the model combines the prediction
+of the value of the game position calculated in the steps before.
+
+\noindent\textbf{Algorithm A.1.} Offline TD($\lambda$) returns, adapted from \texttt{training/data.py}.
+\begin{lstlisting}
+def lambda_returns(values_next, reward, lam, gamma=1.0):
+    T = len(values_next)
+    G = np.empty(T, dtype=np.float64)
+    G[-1] = reward
+    for t in range(T - 2, -1, -1):
+        G[t] = gamma * ((1 - lam) * values_next[t]
+                        + lam * G[t + 1])
+    return G
+\end{lstlisting}
+
+For the tree models, it calculates the expected value of the moves by calculating the outcomes of their probabilities.
+Then it uses the highest calculated value at the next decision as the target to make up for their current step.
+
+\noindent\textbf{Algorithm A.2.} Targets for one game, adapted from \texttt{training/train\_fvi.py}.
+\begin{lstlisting}
+def game_targets(model, g, gamma=1.0):
+    v = _predict_chunked(model, g["X"])
+    vbar = np.bincount(
+        g["branch_cand"], weights=g["branch_prob"] * v,
+        minlength=len(g["cand_dec"]))
+    D = len(g["dec_chosen"])
+    best = np.full(D, -np.inf)
+    np.maximum.at(best, g["cand_dec"], vbar)
+    y = np.empty(D)
+    y[:-1] = gamma * best[1:]
+    y[-1] = g["reward"]
+    return y
+\end{lstlisting}
+
+
+\new{\section*{Appendix B: Commit History}\label{app:commits}
+\addcontentsline{toc}{section}{Appendix B: Commit History}
+All commits to our repository up to 2026-12-14, oldest first, with each message exactly as its author wrote it.
+Git records who made a commit, not who designed what it contains.
+
+\subsection*{Junha Park (1 commit)}
+{\footnotesize
+\begin{longtable}{p{1.7cm}p{1.2cm}p{12cm}}
+\toprule
+Date & Commit & Message (as written) \\
+\midrule
+\endhead
+2026-12-06 & \texttt{d81e80d} & Add files via upload \\
+\bottomrule
+\end{longtable}}
+
+\subsection*{Gabriel Jordaan (74 commits)}
+{\footnotesize
+\begin{longtable}{p{1.7cm}p{1.2cm}p{12cm}}
+\toprule
+Date & Commit & Message (as written) \\
+\midrule
+\endhead
+2026-10-30 & \texttt{4fa6de1} & Initial commit; writing \\
+2026-10-30 & \texttt{885b68f} & Add AndreasThinks/ai-at-risk to repo and flatten it's git history so it is easier to work with. \\
+2026-10-30 & \texttt{cd147fd} & Assets folder create and move svg \\
+2026-10-30 & \texttt{5b29a86} & riskgamelib readme \\
+2026-10-30 & \texttt{25a1c7f} & Added persistence note to readme \\
+2026-10-30 & \texttt{a6e993d} & Copy src files and break data into a .py \\
+2026-11-03 & \texttt{016c290} & Strip riskgamelib (more minimal and actually works now) \\
+2026-11-03 & \texttt{007700c} & Made readme to fill in later \\
+2026-11-03 & \texttt{85a129c} & High level game management module skeleton \\
+2026-11-03 & \texttt{9eac627} & More work on high level API \\
+2026-11-03 & \texttt{f2cff77} & misc hl bug fixes \\
+2026-11-03 & \texttt{2392c30} & Expected value attack sim via LUTs \\
+2026-11-03 & \texttt{8c5681a} & Remove one instance of game in a comment lol \\
+2026-11-03 & \texttt{0365f2d} & Copying skeleton for dry runs \\
+2026-11-03 & \texttt{79dce8f} & Readme note about cards \\
+2026-11-03 & \texttt{d95208f} & Finish high level API wrapper and patch personal note system to use a list instead of a plain string. (Not tested; do that in the morning; good night world!) \\
+2026-11-03 & \texttt{7327d9f} & Bug fixes on phase and readme on another phase bug \\
+2026-11-04 & \texttt{6587eed} & Clear private notes method \\
+2026-11-04 & \texttt{eaf7dcb} & Marking as read and fetching by read status \\
+2026-11-04 & \texttt{6f63716} & Small var rename in high level game \\
+2026-11-04 & \texttt{5b0c6bc} & Name swapability \\
+2026-11-04 & \texttt{4e08298} & Bug fix for name from playernum and better type annotation \\
+2026-11-04 & \texttt{903c3e0} & dp comment \\
+2026-11-04 & \texttt{5a0b841} & Features contract dict \\
+2026-11-04 & \texttt{167eca4} & Finished feature extraction in riskgamelib \\
+2026-11-04 & \texttt{4b52f3f} & Rename to high\_level \\
+2026-11-04 & \texttt{816d717} & No \_ \\
+2026-11-04 & \texttt{c0c3aa8} & \_\_all\_\_ \\
+2026-11-04 & \texttt{d4eecaa} & Readme examples and interface logic example work \\
+2026-11-04 & \texttt{4fec25e} & Spec all future move proposals and features \\
+2026-11-05 & \texttt{b9ed489} & Feature work/fixes and HACK comment \\
+2026-11-05 & \texttt{dfbac87} & Finished features. Next up: fix hacks and fill in possible move todos \\
+2026-11-05 & \texttt{bf32d39} & Oops values is a func add () \\
+2026-11-05 & \texttt{29faaea} & Guards to prevent div0 crashes \\
+2026-11-05 & \texttt{d179b11} & fixed omitting our territories in army\_share feature \\
+2026-11-05 & \texttt{e582b2d} & Features: More div0 guards, small var renames, fix comparing string with territory obkect \\
+2026-11-05 & \texttt{9a78edd} & Alter possible move spec for clarity \\
+2026-11-05 & \texttt{2474270} & Finish possible moves generator \\
+2026-11-06 & \texttt{351b892} & Fix duplicate turfs and illigal moves in possible moves and complete fortify with troop totals \\
+2026-11-06 & \texttt{4ccf0be} & Move get\_possible\_moves into player class \\
+2026-11-06 & \texttt{66c4af6} & abs --> Reletive import fix \\
+2026-11-06 & \texttt{b85b0b4} & Auto end phase for all but attack \\
+2026-11-06 & \texttt{acce622} & Finished readme; bug fixes and robustness on misc methods and especially possible moves. Way to get lambdas from possible move returns. \\
+2026-11-06 & \texttt{2cd5e5d} & Wire dry run to possible move lambdas \\
+2026-11-06 & \texttt{d370f10} & Nicen up main example \\
+2026-11-06 & \texttt{be2ebfb} & Add try except like attk phase to other phases in main example \\
+2026-11-06 & \texttt{3e8a7c9} & Rename main to exmple and orgainise readme \\
+2026-11-06 & \texttt{47c47bc} & Fixed inane naming mistake \\
+2026-11-06 & \texttt{641dfc7} & Delete annoying fastness \\
+2026-11-06 & \texttt{3ff7ff2} & Fleshed out extended feature set in readme \\
+2026-11-06 & \texttt{1818729} & Readme header clean \\
+2026-11-06 & \texttt{ee1860c} & Try another random game \\
+2026-11-06 & \texttt{21367d2} & Spec entire roadmap \\
+2026-11-06 & \texttt{6e7e4bd} & Make agents an ABC \\
+2026-11-06 & \texttt{219b44b} & Tick agent ABC off readme \\
+2026-11-06 & \texttt{100ab73} & Abstract further and break random agent into own file \\
+2026-12-01 & \texttt{97577a5} & Migrate features to their own file and prepare args for search \\
+2026-12-01 & \texttt{f698aa7} & Prob of worst and best atk win prob \\
+2026-12-01 & \texttt{e3aad35} & Patched deepcopy on games for performance (no logs) \\
+2026-12-01 & \texttt{4f3d559} & Tick off deepcopy todo \\
+2026-12-04 & \texttt{16dc555} & Done with all the feature engineering plumbing except the actual hard part of the search algorithm lol \\
+2026-12-04 & \texttt{6a5be3d} & Goodnight LOLLLLLLL \\
+2026-12-05 & \texttt{235e967} & Rediculously inefficient search algorithm \\
+2026-12-05 & \texttt{c3ff4ff} & old/ gitingore \\
+2026-12-05 & \texttt{1af77e3} & Features done? \\
+2026-12-05 & \texttt{0b3c2b8} & Play against heuristic \\
+2026-12-05 & \texttt{12da379} & Play alterations; play against AI with chat; trigram \\
+2026-12-05 & \texttt{a84e846} & Blabber \\
+2026-12-05 & \texttt{7df0abd} & Play against AI and fix bug in AWS deployment \\
+2026-12-07 & \texttt{559f30c} & Pulled from AWS training run \\
+2026-12-07 & \texttt{b6add80} & Moved evaluate risk to old since it's replaced with the tournament system; rename roadmap heuristic to nerfed heuristic \\
+2026-12-07 & \texttt{f1356c1} & AWS sync II \\
+2026-12-07 & \texttt{5b30b58} & Tick off final todos other than report \\
+2026-12-07 & \texttt{16e2c4c} & Totally normal commit \\
+\bottomrule
+\end{longtable}}
+
+\subsection*{Commits made with AI assistance (17 commits)}
+{\footnotesize
+\begin{longtable}{p{1.7cm}p{1.2cm}p{2.6cm}p{9.2cm}}
+\toprule
+Date & Commit & Made by & Message (as written) \\
+\midrule
+\endhead
+2026-10-30 & \texttt{76ba015} & Gabriel Jordaan & Swapped risk board HTML for an svg from wikimedia commons [AI assisted commit] \\
+2026-11-03 & \texttt{f5e964f} & Gabriel Jordaan & Core engine bug fixes in code that wasn't mine [AI assisted commit] \\
+2026-11-04 & \texttt{7082677} & Gabriel Jordaan & Fixes on my fixes on the API for the environment [AI assisted commit] \\
+2026-11-05 & \texttt{35ee8cc} & Gabriel Jordaan & Modification to Andreas's core code to support BattleOdds [AI assisted commit] \\
+2026-11-06 & \texttt{668d4dc} & Gabriel Jordaan & Remove fractional armies mechanic in favor of a list of discrete prob dists as dicts [AI ASSISTED COMMIT] \\
+2026-11-06 & \texttt{d6e7312} & Gabriel Jordaan & Port modified andreas's rendering to riskgamelib optionally [AI ASSISTED COMMIT] \\
+2026-11-06 & \texttt{a1ac6fa} & Gabriel Jordaan & Human agent and interface front end [AI ASSISTED COMMIT] \\
+2026-11-06 & \texttt{bf3ad29} & Gabriel Jordaan & Play a few games and fix frontend and rendering bugs from last commit [AI ASSISTED COMMIT] plus readme notes and feature work \\
+2026-12-05 & \texttt{5366dd7} & Gabriel Jordaan & AI overhaul of bugs, search algorithm time optomistion, chat feature, models, LLM harness, human specced husitsic, chat UI, [AI ASSISTED COMMIT] \\
+2026-12-07 & \texttt{2fded28} & Gabriel Jordaan & Tournaments (SQLite + OpenSkill), lite feature set, faster features, lite and full weights [AI assisted commit] \\
+2026-12-07 & \texttt{cd5ef57} & Gabriel Jordaan & Merge partner's upload: roadmap\_heuristic.py and evaluate\_risk.py [AI assisted commit] \\
+2026-12-07 & \texttt{6b4eca7} & Gabriel Jordaan & Stop tracking model weights; gitignore weights/ and weights-lite/ [AI assisted commit] \\
+2026-12-14 & \texttt{c4137fc} & Gabriel Jordaan & Plans and combos candidate moves for value agents [AI assisted commit] \\
+2026-12-14 & \texttt{2bacf90} & Gabriel Jordaan & Claude CLI agent for tournament seats (fails loudly on outages); per-game logs with --save-logs [AI assisted commit] \\
+2026-12-14 & \texttt{1ef89ee} & Gabriel Jordaan & Order-free Plackett-Luce rating fits (winner-only and full order) with bootstrap intervals [AI assisted commit] \\
+2026-12-14 & \texttt{bf80ccb} & Gabriel Jordaan & Game tools: arb\_tournament with best defaults and seat names, dev view of private messages, card counts, Claude Code bridge serves its own instructions, game logs [AI assisted commit] \\
+2026-12-14 & \texttt{dffde80} & Gabriel Jordaan & Tournament results: full-harness and plain model kinds, Claude Sonnet 5.5 rating batches (outage games quarantined) [AI assisted commit] \\
+\bottomrule
+\end{longtable}}}
+
+\end{document}
