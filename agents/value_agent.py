@@ -16,7 +16,13 @@ scored exactly over its end states, so a payoff several rolls away is visible:
                         (Package): march from a source through a path, moving everything in after each conquest; the
                         last move-in is left to the next decision. Legs: the best rampage, each unowned continent's
                         likeliest sweep, each opponent's likeliest elimination
-    follow_through=True a single roll that costs the attacker nothing is rolled again at the same target (no stuttering) Placement goes in at most `placement_chunks` (default 3)
+    follow_through=True a single roll that costs the attacker nothing is rolled again at the same target (no stuttering)
+    plans=True          multi-stack plans as one candidate (Plan): each opponent's likeliest elimination, each unowned
+                        continent's likeliest capture and the best rampage, legs chained, so the payoff of the last leg
+                        (an elimination's cards and forced trade, a continent bonus) is in the scored end states
+    combos=True         placement candidates that put every army left on one territory and are scored over the end states
+                        of the attack it unlocks (Combo); that attack is offered again at the next attack decision
+Placement goes in at most `placement_chunks` (default 3)
 decisions per turn: each puts ceil(armies left / chunks left) armies on one territory (None = one army at a time, which
 was ~30% of all featurized positions).
 
@@ -85,6 +91,57 @@ class Package(tuple):
 
     def __repr__(self):
         return f"Package({self[0]} -> {' -> '.join(self[1])})"
+
+
+class Plan(tuple):
+    """Several rampage legs, each (source, path), marched one after another as one candidate: best_conquest's
+    multi-stack plans (an opponent's elimination, a continent, the best rampage). Each leg is played like a Package; a
+    finished leg moves everything on into its last territory before the next leg starts. The plan ends at the first leg
+    that fails or aborts."""
+    __slots__ = ()
+
+    def __new__(cls, legs):
+        return super().__new__(cls, tuple((source, tuple(path)) for source, path in legs))
+
+    def __repr__(self):
+        return "Plan(" + " | ".join(f"{s} -> {' -> '.join(p)}" for s, p in self) + ")"
+
+
+class Combo(tuple):
+    """REINFORCEMENT: every army left placed on `territory`, scored over the end states of the attack that placement
+    unlocks (a Package or Plan from the board after the placement). Playing it places the armies; the attack is then
+    offered again at the next ATTACK decision."""
+    __slots__ = ()
+
+    def __new__(cls, territory: str, attack):
+        return super().__new__(cls, (territory, attack))
+
+    def __repr__(self):
+        return f"Combo(all on {self[0]}, then {self[1]!r})"
+
+
+def _leg_ends(attackers: int, defenders: tuple) -> list:
+    """[(probability, step, attackers_left, defenders_left)] over the end states of one leg (Package semantics): failed
+    at path[step] with d defenders left, conquered everything (step = len(path), a armies before the last move-in), or
+    conquered path[step - 1] with nothing left to push on."""
+    ends, frontier = {}, {attackers: 1.0}
+    last = len(defenders) - 1
+    for step, d0 in enumerate(defenders):
+        nxt = {}
+        for a, pa in frontier.items():
+            for q, a2, d2 in battle_outcomes(a, d0):
+                if d2:
+                    key = (step, a2, d2)
+                elif step == last:
+                    key = (step + 1, a2, 0)
+                elif a2 - 1 >= 2:
+                    nxt[a2 - 1] = nxt.get(a2 - 1, 0.0) + pa * q # All but 1 move on
+                    continue
+                else:
+                    key = (step + 1, a2, 0)
+                ends[key] = ends.get(key, 0.0) + pa * q
+        frontier = {a: q for a, q in nxt.items() if q >= 1e-4}
+    return [(q, *k) for k, q in sorted(ends.items())]
 
 
 _roll_probs = lru_cache(maxsize=None)(roll_outcome_probabilities) # Enumerates up to 6^5 rolls: cache it
@@ -215,7 +272,9 @@ class ValueAgent(Agent):
                  expectation: str = "outcomes", recorder: Optional[DecisionRecorder] = None, chatter: bool = True,
                  delay: float = 0.0, rng: Optional[np.random.Generator] = None, placement_chunks: Optional[int] = 3,
                  lite: Optional[bool] = None, battles: bool = False, stages: bool = False, packages: bool = False,
-                 follow_through: bool = False, max_packages: int = 24, package_abort: Optional[float] = 0.8):
+                 follow_through: bool = False, max_packages: int = 24, package_abort: Optional[float] = 0.8,
+                 plans: bool = False, combos: bool = False, max_plans: int = 8, combo_sources: int = 4,
+                 combo_attacks: int = 3):
         super().__init__(player)
         if expectation not in ("outcomes", "position"):
             raise ValueError("expectation must be 'outcomes' or 'position'")
@@ -237,6 +296,10 @@ class ValueAgent(Agent):
         # still to come drops below package_abort x the plan's expected conquests at the start. None: never abort.
         self.package_abort = package_abort
         self.follow_through = follow_through # A single roll that cost nothing is rolled again
+        self.plans, self.max_plans = plans, max_plans # Multi-stack plans (Plan)
+        # Combos: the top combo_sources placement territories, each with up to combo_attacks attacks it unlocks
+        self.combos, self.combo_sources, self.combo_attacks = combos, combo_sources, combo_attacks
+        self._promised = [] # Attacks a played Combo was scored on: offered at the next ATTACK decision
         self._chunk_turn, self._chunks_used = None, 0
         self._place_count = 1 # Armies per placement decision, set by step() each REINFORCEMENT decision
         self.advisor = HeuristicAgent(player, noise=0.0, fixation_chance=0.0) # Shortlists candidates; also plays SETUP and the 1-candidate cases
@@ -288,6 +351,8 @@ class ValueAgent(Agent):
             shortlist.append((STOP, stop_rank))
         if phase == GamePhase.ATTACK:
             shortlist += self._extra_attacks(shortlist)
+        elif phase == GamePhase.REINFORCEMENT and self.combos and self.model is not None:
+            shortlist += self._combos(shortlist)
         self.stats["decisions"] += 1
         if len(shortlist) == 1: # Nothing to decide
             self._play(shortlist[0][0], phase)
@@ -319,7 +384,7 @@ class ValueAgent(Agent):
         else: # Recording the heuristic's own play
             chosen = min(range(len(cands)), key=lambda i: cands[i]["heur_rank"])
         result = self._play(cands[chosen]["move"], phase)
-        if self.recorder is not None:
+        if self.recorder is not None and not isinstance(cands[chosen]["move"], Combo): # A Combo's outcome comes later
             offset = sum(len(c["probs"]) for c in cands[:chosen])
             self.recorder.add(cands, vectors, chosen, offset + self._realized(cands[chosen], result), phase,
                               self.game.turn_number, float(values[chosen]))
@@ -354,6 +419,15 @@ class ValueAgent(Agent):
             return self._battle_afterstates(*move)
         if isinstance(move, Package):
             return self._package_afterstates(*move)
+        if isinstance(move, Plan):
+            return self._plan_afterstates(move)
+        if isinstance(move, Combo):
+            base = self._placed_all(move[0])
+            if base is None:
+                return []
+            attack = move[1]
+            return (self._plan_afterstates(attack, base) if isinstance(attack, Plan)
+                    else self._package_afterstates(*attack, base=base))
         if phase == GamePhase.ATTACK:
             frm, to = move
             tm = self.game.game.territory_manager
@@ -387,6 +461,13 @@ class ValueAgent(Agent):
             rank = {m: r for m, r in shortlist}
             stop_rank = rank.get(STOP, len(shortlist))
             extra += [(pk, rank.get((pk[0], pk[1][0]), stop_rank)) for pk in self._packages()]
+        if self.plans:
+            rank = {m: r for m, r in shortlist}
+            stop_rank = rank.get(STOP, len(shortlist))
+            extra += [(pl, stop_rank) for pl in self._plans()]
+        promised, self._promised = self._promised, []
+        have = {m for m, _ in shortlist} | {m for m, _ in extra}
+        extra += [(m, len(shortlist)) for m in promised if m not in have]
         return extra
 
     def _packages(self):
@@ -415,67 +496,165 @@ class ValueAgent(Agent):
                 break
         return out[:self.max_packages]
 
-    def _package_afterstates(self, source, path):
-        """[(probability, ("package", step, attackers_left, defenders_left), vector)] over the package's end states:
-        the battle at path[step] failed with d defenders left (attacker down to 1), or every step succeeded
-        (step = len(path), the last conquest with a armies before its move-in). Chained all-out battles, each moving all
-        but 1 army on; built on the engine with forced rolls like _battle_afterstates."""
-        p, n = self.player, self.game.num_players
-        tm = self.game.game.territory_manager
-        src = tm.get_territory(source)
-        if src is None or src.owner != p.player_id or src.army_count < 2:
-            return []
-        if any(tm.get_territory(t) is None or tm.get_territory(t).owner == p.player_id for t in path):
-            return []
-        ends = [] # (prob, step, a, d)
-        frontier = {src.army_count: 1.0} # attackers on the current attacking territory -> probability
-        for step, t in enumerate(path):
-            d0 = tm.get_territory(t).army_count
-            nxt = {}
-            for a, pa in frontier.items():
-                for q, a2, d2 in battle_outcomes(a, d0):
-                    if d2:
-                        ends.append((pa * q, step, a2, d2))
-                    elif step == len(path) - 1:
-                        ends.append((pa * q, len(path), a2, 0))
-                    elif a2 - 1 >= 2:
-                        nxt[a2 - 1] = nxt.get(a2 - 1, 0.0) + pa * q # All but 1 move on
-                    else: # Conquered with nothing left to push on: the package ends here
-                        ends.append((pa * q, step + 1, a2, 0))
-            frontier = {a: q for a, q in nxt.items() if q >= 1e-4}
-        merged = {}
-        for q, step, a, d in ends:
-            merged[(step, a, d)] = merged.get((step, a, d), 0.0) + q
-        kept = {k: q for k, q in merged.items() if q >= 1e-3}
-        total = sum(kept.values())
+    def _plan_searches(self, g, pid, source=None):
+        """[(kind, legs)] from the conquest searches on GameState g: each opponent's likeliest elimination, each
+        unowned continent's likeliest capture, the best rampage (kind "elimination", "continent", "rampage"). With
+        source: only plans with a leg from there."""
+        from riskgamelib.features import best_rampage, best_conquest
         out = []
-        for (step, a, d), q in sorted(kept.items()):
-            # Failed at path[step]: path[:step] passed through. Conquest (d == 0): path[:step - 1] passed through, then
-            # path[step - 1] taken with a armies, its move-in pending. Passing through = a forced 2-vs-1 conquest
-            # leaving 1 army on each side; the engine handles ownership, eliminations and cards.
-            sim = copy.deepcopy(p)
-            g = sim.game.game
-            stm = g.territory_manager
-            frm, ok = source, True
-            for t in (path[:step] if d else path[:step - 1]):
-                stm.get_territory(frm).army_count, stm.get_territory(t).army_count = 2, 1
-                ok, _, _ = g.attack_territory(sim.player_id, frm, t, 1, outcome=(0, 1))
-                if not ok or g.game_phase != GamePhase.ATTACK: # e.g. an elimination's forced trade: not modelled
-                    ok = False
-                    break
-                frm = t
-            if not ok:
+        for q, pl in g.players.items():
+            if q != pid and not pl.is_eliminated and pl.territories:
+                out.append(("elimination", best_conquest(g, pid, list(pl.territories), 0.05, 2000)[1]))
+        for c, info in g.territory_manager.continents.items():
+            if not g.territory_manager.player_controls_continent(pid, c):
+                out.append(("continent", best_conquest(g, pid, info["territories"], 0.05, 2000)[1]))
+        out.append(("rampage", list(best_rampage(g, pid, min_probability=0.05, budget=2000))))
+        res = []
+        for kind, legs in out:
+            legs = [(leg.source, tuple(leg.path[1:]) if leg.path and leg.path[0] == leg.source else tuple(leg.path))
+                    for leg in legs]
+            legs = [(src, path) for src, path in legs if path]
+            if legs and (source is None or any(src == source for src, _ in legs)):
+                res.append((kind, legs))
+        return res
+
+    def _plans(self):
+        """Multi-stack plans (2+ legs) as Plan candidates, hardest leg first (it's the one that decides whether the
+        others are worth it), deduplicated, at most max_plans."""
+        g = self.game.game
+        tm = g.territory_manager
+        out = []
+        for kind, legs in self._plan_searches(g, self.player.player_id):
+            if len(legs) < 2:
                 continue
-            if d:
-                stm.get_territory(frm).army_count, stm.get_territory(path[step]).army_count = 1, d
-            else:
-                t = path[step - 1]
-                stm.get_territory(frm).army_count, stm.get_territory(t).army_count = a, 1
-                ok, _, _ = g.attack_territory(sim.player_id, frm, t, None, outcome=(0, 1))
-                if not ok:
-                    continue
-            out.append((q / total, ("package", step, a, d), feature_vector(sim.get_game_features(), n, self.lite)))
+            legs.sort(key=lambda sp: expected_conquests(tm.get_territory(sp[0]).army_count,
+                                                        tuple(tm.get_territory(t).army_count for t in sp[1])) / len(sp[1]))
+            plan = Plan(legs)
+            if plan not in out:
+                out.append(plan)
+        return out[:self.max_plans]
+
+    def _placed_all(self, territory):
+        """A copy of the player with every army left placed on territory, back in the attack phase (a mid-attack
+        placement's move-in goes the minimum, so the armies stay put); None if it can't be done."""
+        sim = copy.deepcopy(self.player)
+        r = sim.place_armies(territory, sim.army_count)
+        if not r or not r[0]:
+            return None
+        g = sim.game.game
+        if g.game_phase == GamePhase.MOVE_IN and g.pending_move_in:
+            sim.move_in(g.pending_move_in["min"])
+        return sim if g.game_phase == GamePhase.ATTACK else None
+
+    def _combos(self, shortlist):
+        """Combo candidates for this REINFORCEMENT decision: for each of the top combo_sources placement territories,
+        up to combo_attacks attacks from it the placement unlocks (eliminations, then continents, then the best
+        rampage; a one-leg plan is a Package)."""
+        out = []
+        pid = self.player.player_id
+        for terr, r in [(m, r) for m, r in shortlist if isinstance(m, str)][:self.combo_sources]:
+            sim = self._placed_all(terr)
+            if sim is None:
+                continue
+            seen = []
+            for kind, legs in self._plan_searches(sim.game.game, pid, source=terr):
+                if not self.plans or len(legs) == 1:
+                    legs = [leg for leg in legs if leg[0] == terr][:1]
+                    attack = Package(*legs[0]) if len(legs[0][1]) >= 1 else None
+                else:
+                    attack = Plan(legs)
+                if attack is not None and attack not in seen:
+                    seen.append(attack)
+                if len(seen) >= self.combo_attacks:
+                    break
+            out += [(Combo(terr, a), r) for a in seen]
         return out
+
+    def _apply_leg(self, sim, source, path, step, a, d) -> bool:
+        """Put sim (a player copy) in one end state of a leg: the battle at path[step] failed with d defenders left
+        (attacker down to 1), or (d == 0) path[:step - 1] passed through and path[step - 1] taken with a armies, its
+        move-in pending. Passing through = a forced 2-vs-1 conquest leaving 1 army on each side; the engine handles
+        ownership, eliminations and cards. False if it can't be built."""
+        g = sim.game.game
+        stm = g.territory_manager
+        frm = source
+        for t in (path[:step] if d else path[:step - 1]):
+            stm.get_territory(frm).army_count, stm.get_territory(t).army_count = 2, 1
+            ok, _, _ = g.attack_territory(sim.player_id, frm, t, 1, outcome=(0, 1))
+            if not ok or g.game_phase != GamePhase.ATTACK: # e.g. an elimination's forced trade mid-leg: not modelled
+                return False
+            frm = t
+        if d:
+            stm.get_territory(frm).army_count, stm.get_territory(path[step]).army_count = 1, d
+            return True
+        t = path[step - 1]
+        stm.get_territory(frm).army_count, stm.get_territory(t).army_count = a, 1
+        ok, _, _ = g.attack_territory(sim.player_id, frm, t, None, outcome=(0, 1)) # May eliminate (cards, forced trade)
+        return bool(ok)
+
+    def _leg_ok(self, base, source, path) -> bool:
+        tm = base.game.game.territory_manager
+        src = tm.get_territory(source)
+        if src is None or src.owner != base.player_id or src.army_count < 2:
+            return False
+        return all(tm.get_territory(t) is not None and tm.get_territory(t).owner != base.player_id for t in path)
+
+    def _package_afterstates(self, source, path, base=None):
+        """[(probability, ("package", step, attackers_left, defenders_left), vector)] over the package's end states
+        (see _leg_ends; step = len(path): the last conquest with a armies before its move-in). base: the player (or a
+        copy) to start from."""
+        base = base or self.player
+        n = self.game.num_players
+        if not self._leg_ok(base, source, path):
+            return []
+        tm = base.game.game.territory_manager
+        ends = [e for e in _leg_ends(tm.get_territory(source).army_count,
+                                     tuple(tm.get_territory(t).army_count for t in path)) if e[0] >= 1e-3]
+        total = sum(e[0] for e in ends)
+        out = []
+        for q, step, a, d in ends:
+            sim = copy.deepcopy(base)
+            if self._apply_leg(sim, source, path, step, a, d):
+                out.append((q / total, ("package", step, a, d), feature_vector(sim.get_game_features(), n, self.lite)))
+        return out
+
+    def _plan_afterstates(self, plan, base=None):
+        """[(probability, ("plan", leg, step, a, d), vector)] over a Plan's end states: leg i failed (or ran dry) at
+        path[step], the legs before it done; or the last leg done. A finished leg that isn't the last is carried on
+        with its mean conquering stack (one state, not a branch per stack size) and its move-in all the way."""
+        base = base or self.player
+        n = self.game.num_players
+        cur, reach, out = copy.deepcopy(base), 1.0, []
+        for i, (source, path) in enumerate(plan):
+            if not self._leg_ok(cur, source, path):
+                break
+            tm = cur.game.game.territory_manager
+            ends = _leg_ends(tm.get_territory(source).army_count, tuple(tm.get_territory(t).army_count for t in path))
+            last = i == len(plan) - 1
+            done = [(q, a) for q, step, a, d in ends if d == 0 and step == len(path)]
+            for q, step, a, d in ends:
+                if (not last and d == 0 and step == len(path)) or reach * q < 1e-3:
+                    continue
+                sim = copy.deepcopy(cur)
+                if self._apply_leg(sim, source, path, step, a, d):
+                    out.append((reach * q, ("plan", i, step, a, d), feature_vector(sim.get_game_features(), n, self.lite)))
+            if last:
+                break
+            p_done = sum(q for q, _ in done)
+            if reach * p_done < 1e-3:
+                break
+            a_mean = max(2, round(sum(q * a for q, a in done) / p_done))
+            if not self._apply_leg(cur, source, path, len(path), a_mean, 0):
+                break
+            g = cur.game.game
+            if g.game_phase == GamePhase.MOVE_IN and g.pending_move_in:
+                cur.move_in(g.pending_move_in["max"])
+            reach *= p_done
+            if g.game_phase != GamePhase.ATTACK: # An elimination's forced trade (or the game won): the plan stops here
+                out.append((reach, ("plan", i, len(path), a_mean, 0), feature_vector(cur.get_game_features(), n, self.lite)))
+                break
+        total = sum(q for q, _, _ in out)
+        return [(q / total, o, v) for q, o, v in out] if total > 0 else []
 
     def _battle_afterstates(self, frm, to, stop_below=2):
         """[(probability, ("battle", attackers_left, defenders_left), vector)] over the battle's end states. A conquest is
@@ -541,6 +720,12 @@ class ValueAgent(Agent):
             return ("battle", a, d)
         if isinstance(move, Package):
             return self._march(*move)
+        if isinstance(move, Plan):
+            return self._campaign(move)
+        if isinstance(move, Combo):
+            r = p.place_armies(move[0], p.army_count)
+            self._promised = [move[1]]
+            return r
         if phase == GamePhase.REINFORCEMENT:
             return p.place_armies(move, self._place_count)
         result = p.move_to_func(move, phase=phase)()
@@ -579,6 +764,23 @@ class ValueAgent(Agent):
             frm = t
         return ("package", len(path), 0, 0)
 
+    def _campaign(self, plan):
+        """Play a Plan leg by leg (each like a Package, aborting on bad luck). ("plan", leg, step, a, d) like the end
+        states of _plan_afterstates."""
+        p = self.player
+        for i, (source, path) in enumerate(plan):
+            if self.game.game_phase != GamePhase.ATTACK:
+                return ("plan", i, 0, 0, 0)
+            _, step, a, d = self._march(source, path)
+            if d or step < len(path) or i == len(plan) - 1:
+                return ("plan", i, step, a, d)
+            g = self.game.game
+            if g.game_phase == GamePhase.MOVE_IN and g.pending_move_in:
+                p.move_in(g.pending_move_in["max"]) # Leg done: everything on
+            if self.game.game_phase != GamePhase.ATTACK: # A forced trade: the placement is the next decision
+                return ("plan", i, step, a, d)
+        return ("plan", len(plan) - 1, 0, 0, 0)
+
     def _roll_battle(self, frm, to, stop_below):
         """Roll frm -> to until it falls or frm drops below stop_below. (conquered, attackers, defenders left), the
         attackers counted before the move-in."""
@@ -598,8 +800,8 @@ class ValueAgent(Agent):
     def _realized(cand, result) -> int:
         """Which branch of the played candidate actually happened (attacks: match the roll's losses; battles: the
         nearest kept end state)."""
-        if isinstance(result, tuple) and result and result[0] in ("battle", "package"):
-            key = tuple(result[1:]) # battle: (a, d); package: (step, a, d)
+        if isinstance(result, tuple) and result and result[0] in ("battle", "package", "plan"):
+            key = tuple(result[1:]) # battle: (a, d); package: (step, a, d); plan: (leg, step, a, d)
             def dist(o):
                 o = tuple(o[1:])
                 return (o[:-2] != key[:-2], (o[-1] == 0) != (key[-1] == 0),
