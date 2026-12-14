@@ -6,6 +6,9 @@ Ratings and tests from the tournament database.
   python3 -m tournaments.ratings --vs heuristic,heuristic,random --baseline llm:
         per-player win rate with exactly that opponent set, and one-sided Fisher tests "X wins more often than
         baseline B against the same opponents" for every non-baseline X and baseline B, Holm-corrected
+  python3 -m tournaments.ratings --fit --shuffles 20
+        also the all-games Plackett-Luce fits (MAP, no drift: order-free, every game informs every rating), winner
+        only and full finishing order, with bootstrap intervals, next to the order-averaged OpenSkill mu
   python3 -m tournaments.ratings --power 0.40,0.25 --tests 12
         games per player needed for a one-sided two-proportion test to detect win rate 0.40 vs 0.25 with 80% power,
         at the Bonferroni level alpha/tests (Holm is never less powerful than that, so it is a safe upper bound)
@@ -89,6 +92,74 @@ def openskill_table(games: list, shuffles: int = 1, seed: int = 0) -> dict:
             acc[n][0] += r.mu
             acc[n][1] += r.sigma
     return {n: {"mu": mu / shuffles, "sigma": sg / shuffles, "ordinal": (mu - 3 * sg) / shuffles} for n, (mu, sg) in acc.items()}
+
+
+def pl_fit(games: list, prior_sd: float = 3.0, winner_only: bool = False, weights=None, names=None, x0=None):
+    """Plackett-Luce MAP fit over all games at once: name -> theta (log-strength). Unlike openskill_table this is a
+    function of the set of games, not their order, and every game informs every rating through the final ratings of
+    the players in it; skills are taken as fixed (pinned agents don't drift). Every seat counts, so a player seated
+    twice in one game is two draws with the same theta. Ties (equal rank) use Breslow's approximation: each seat's
+    term is theta_i - log sum_{j: rank_j >= rank_i} exp(theta_j). winner_only: only the winner's term (a softmax over
+    the table), for when the lower places (elimination order) are thought too noisy to rate on. A N(0, prior_sd^2)
+    prior keeps players who always lose (random) or always win finite; report thetas relative to a reference.
+    weights: per-game weights (a bootstrap resample's counts)."""
+    import numpy as np
+    from scipy.optimize import minimize
+    names = names or sorted({n for _, seats in games for n, _, _ in seats})
+    idx = {n: i for i, n in enumerate(names)}
+    P = np.array([[idx[n] for n, _, _ in seats] for _, seats in games])  # (G, S) player index per seat
+    R = np.array([[r for _, r, _ in seats] for _, seats in games], dtype=float)
+    M = R[:, None, :] >= R[:, :, None]  # M[g, i, j]: seat j is still "in the running" when seat i is placed
+    inc = (R == R.min(axis=1, keepdims=True)) if winner_only else np.ones_like(R, dtype=bool)
+    w = np.ones(len(games)) if weights is None else np.asarray(weights, dtype=float)
+    inc_w = inc * w[:, None]
+
+    def f(theta):
+        T = theta[P]
+        A = np.where(M, T[:, None, :], -np.inf)
+        lse = np.logaddexp.reduce(A, axis=2)  # (G, S)
+        ll = (inc_w * (T - lse)).sum()
+        soft = np.where(M, np.exp(A - lse[:, :, None]), 0.0)  # (G, i, j)
+        gT = inc_w - np.einsum("gi,gij->gj", inc_w, soft)
+        grad = np.bincount(P.ravel(), weights=gT.ravel(), minlength=len(names))
+        return -(ll - (theta ** 2).sum() / (2 * prior_sd ** 2)), -(grad - theta / prior_sd ** 2)
+
+    res = minimize(f, np.zeros(len(names)) if x0 is None else x0, jac=True, method="L-BFGS-B")
+    return dict(zip(names, res.x))
+
+
+def pl_table(games: list, shuffles: int, boots: int = 200, ref: str = "heuristic", seed: int = 0):
+    """OpenSkill (order-averaged) next to the all-games Plackett-Luce fits (winner only, and full finishing order),
+    thetas relative to `ref`, each with a bootstrap 95% interval (games resampled with replacement). Sorted by the
+    winner-only fit: the game's reward is (almost) all for winning, so that is the skill the agents are built for;
+    the full-order fit also rates the lower places (elimination order), which reward nothing."""
+    import numpy as np
+    names = sorted({n for _, seats in games for n, _, _ in seats})
+    rng = np.random.default_rng(seed)
+    fits, cis = {}, {}
+    for kind in ("winner", "full"):
+        fit = pl_fit(games, winner_only=kind == "winner", names=names)
+        x0 = np.array([fit[n] for n in names])
+        samples = []
+        for _ in range(boots):
+            wts = rng.multinomial(len(games), [1 / len(games)] * len(games))
+            b = pl_fit(games, winner_only=kind == "winner", weights=wts, names=names, x0=x0)
+            samples.append([b[n] - b[ref] for n in names])
+        fits[kind] = {n: fit[n] - fit[ref] for n in names}
+        cis[kind] = np.percentile(np.array(samples), [2.5, 97.5], axis=0) if boots else np.full((2, len(names)), np.nan)
+    osk = openskill_table(games, shuffles)
+    count = Counter(n for _, seats in games for n, _, _ in seats)
+    w = max(len(n) for n in names) + 2
+    print(f"\nAll-games Plackett-Luce fits (MAP, prior sd 3, no drift: order-free), theta relative to {ref}, with 95% "
+          f"bootstrap intervals over {boots} resamples.\nwinner-only: rates who wins; full: the whole finishing "
+          f"order. 1v1 = exp(theta) / (1 + exp(theta)), the implied chance of beating {ref} one on one.\n")
+    print(f"{'player':<{w}}{'games':>6}{'winner':>8}{'95% CI':>17}{'1v1':>6}{'full':>8}{'95% CI':>17}{'OpenSkill mu':>14}")
+    for i, n in sorted(enumerate(names), key=lambda t: -fits["winner"][t[1]]):
+        dw, df = fits["winner"][n], fits["full"][n]
+        (lw, hw), (lf, hf) = cis["winner"][:, i], cis["full"][:, i]
+        print(f"{n:<{w}}{count[n]:>6}{dw:>8.2f}   [{lw:>5.2f}, {hw:>5.2f}]{1 / (1 + math.exp(-dw)):>6.0%}"
+              f"{df:>8.2f}   [{lf:>5.2f}, {hf:>5.2f}]{osk.get(n, {}).get('mu', float('nan')):>14.2f}")
+    return fits, cis
 
 
 def holm(pvals: list) -> list:
@@ -211,6 +282,9 @@ def main():
     ap.add_argument("--batch", action="append", help="only these batches (repeatable)")
     ap.add_argument("--shuffles", type=int, default=1)
     ap.add_argument("--no-pairs", action="store_true", help="skip the head-to-head table")
+    ap.add_argument("--fit", action="store_true", help="also the all-games Plackett-Luce fit (order-free), next to "
+                    "OpenSkill, with bootstrap intervals (--boots resamples)")
+    ap.add_argument("--boots", type=int, default=200)
     ap.add_argument("--vs", help="comma-separated opponent set, e.g. heuristic,heuristic,random")
     ap.add_argument("--baseline", default="", help="name prefix of the baseline players for --vs tests, e.g. llm:")
     ap.add_argument("--alpha", type=float, default=0.05)
@@ -235,6 +309,8 @@ def main():
     if not games:
         sys.exit("no finished games in the database yet")
     summary(games, a.shuffles)
+    if a.fit:
+        pl_table(games, a.shuffles, a.boots)
     if not a.no_pairs:
         head_to_head(games, a.alpha)
     if a.vs:
