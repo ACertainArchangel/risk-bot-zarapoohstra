@@ -5,6 +5,7 @@ import random
 from riskgamelib.highlevel import GameHighLevel, GamePhase
 from agents import HumanAgent, RandomAgent, HeuristicAgent
 from agents.claude_code import ClaudeCodeAgent
+from agents.human import hold_page, save_game_log
 
 BOT_DELAY = 0.75  # seconds per heuristic/random action, so you can follow along
 
@@ -26,4 +27,5 @@ while game.game_phase != GamePhase.GAME_OVER:
     agents[game.current_player.player_id].loop()
 claude.close()
 
-input("Game over. Press Enter to quit.")  # keeps the page up so you can see the final board
+save_game_log(game, "human_cc_heuristic_random")
+hold_page()  # Keeps the page up so you can see the final board

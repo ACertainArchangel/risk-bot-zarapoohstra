@@ -36,9 +36,14 @@
   .chat-form { display: flex; gap: 6px; }
   .chat-form input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid #c5ced6; border-radius: 6px; }
   .chat-form select { max-width: 120px; font: inherit; padding: 4px 4px; border: 1px solid #c5ced6; border-radius: 6px; background: #fff; font-weight: 600; }
+  .banner { display: none; position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 10;
+            padding: 12px 22px; border-radius: 10px; font-size: 20px; font-weight: 700; color: #fff;
+            box-shadow: 0 4px 18px rgba(0,0,0,.25); }
+  .banner.win { background: #2e7d32; } .banner.lose { background: #455a64; } .banner.gone { background: #b26a00; font-size: 15px; }
 </style>
 </head>
 <body>
+<div class="banner" id="banner"></div>
 <div class="layout">
   <iframe id="map" title="Board"></iframe>
   <div class="side">
@@ -51,6 +56,7 @@
       <div class="cards" id="cards"></div>
       <label class="toggle"><input type="checkbox" id="tooltips" checked> Show tooltips on the map</label>
       <label class="toggle dev"><input type="checkbox" id="reveal"> DEVELOPERS ONLY! No cheating! See other players' cards</label>
+      <label class="toggle dev"><input type="checkbox" id="alldms"> DEVELOPERS ONLY! No cheating! See everyone's private messages</label>
     </div>
     <div class="panel">
       <h2>Table talk</h2>
@@ -77,6 +83,7 @@ let diceChoice = 3;     // attacker dice per roll (clamped to what the source al
 let controlsKey = "";   // the buttons are only rebuilt when this changes, so numbers you type survive polling
 let lastLog = "";       // only redraw the log when it changed
 let lastPhase = "";     // selection is cleared whenever the phase or turn changes
+let chatEpoch = 0;      // bumped when the chat is reloaded from scratch, so a poll already in flight is ignored
 let chatSince = 0;      // id of the last chat message shown; /state only sends newer ones
 let playersKey = "";    // the recipient picker is only rebuilt when the player list changes
 
@@ -86,10 +93,13 @@ const $ = id => document.getElementById(id);
 
 async function poll() {
   try {
-    const query = `hover=${$("tooltips").checked ? 1 : 0}&reveal=${$("reveal").checked ? 1 : 0}&chat_since=${chatSince}`;
+    const query = `hover=${$("tooltips").checked ? 1 : 0}&reveal=${$("reveal").checked ? 1 : 0}` +
+                  `&dms=${$("alldms").checked ? 1 : 0}&chat_since=${chatSince}`;
+    var epoch = chatEpoch;
     state = await (await fetch(`/state?${query}`)).json();
   } catch {
     $("status").textContent = "Lost connection to the game (is the Python script still running?)";
+    if (!(state && state.winner)) showBanner("gone", "Lost connection to the game: the Python script stopped. The board shows the last position it sent.");
     return;
   }
   if (state.map && state.map !== lastMap) {
@@ -97,7 +107,7 @@ async function poll() {
     lastMap = state.map;
   }
   updateRecipients(state.players || []);
-  appendChat(state.chat || []);
+  if (epoch === chatEpoch) appendChat(state.chat || []);
   render();
 }
 
@@ -138,6 +148,13 @@ $("tooltips").addEventListener("change", () => {
   poll();  // the server renders the map with or without tooltips
 });
 $("reveal").addEventListener("change", poll);
+// Seeing every DM changes which past messages are visible, so reload the whole chat
+$("alldms").addEventListener("change", () => {
+  chatEpoch++;
+  chatSince = 0;
+  $("chat").innerHTML = '<div class="empty">No messages yet.</div>';
+  poll();
+});
 
 setInterval(poll, 500);
 poll();
@@ -162,6 +179,7 @@ function deselect() {
 }
 
 function onTerritory(name) {
+  if (state && state.spectator) return;
   if (!state || !state.my_turn) return showMessage("It's not your turn", true);
   const mine = state.my_territories.includes(name);
   switch (state.phase) {
@@ -277,15 +295,31 @@ function showMessage(text, isError) {
   $("message").className = "message" + (isError ? " error" : "");
 }
 
+function showBanner(kind, text) {
+  const b = $("banner");
+  b.className = `banner ${kind}`;
+  b.textContent = text;
+  b.style.display = "block";
+}
+
 function render() {
   const s = state;
-  $("title").textContent = `Risk: you are ${s.me}`;
+  if (s.winner) showBanner(s.winner === s.me ? "win" : "lose", s.winner === s.me ? `Game over: you win! 🎉` : `Game over: ${s.winner} wins`);
+  $("title").textContent = s.spectator ? "Risk: watching" : `Risk: you are ${s.me}`;
+  if (s.spectator) {  // read-only: no chatting, and every hand is shown anyway
+    $("chat-form").style.display = "none";
+    $("reveal").closest("label").style.display = "none";
+    $("alldms").closest("label").style.display = "none";
+  }
   $("status").textContent = `Turn ${s.turn} · ${s.phase.replace("_", " ").toLowerCase()} · ${s.current} to move`;
   if (s.all_cards) {
     $("cards").textContent = s.all_cards.map(p => `${p.name}: ${p.cards.join(", ") || "no cards"}`).join("\n");
     $("cards").style.whiteSpace = "pre-line";
   } else {
-    $("cards").textContent = s.cards.length ? `Cards: ${s.cards.join(", ")}` : "No cards";
+    const mine = s.cards.length ? `Your cards: ${s.cards.join(", ")}` : "You have no cards";
+    const others = (s.card_counts || []).map(p => `${p.name}: ${p.count} card${p.count === 1 ? "" : "s"}`).join(" · ");
+    $("cards").textContent = others ? `${mine}\n${others}` : mine;
+    $("cards").style.whiteSpace = "pre-line";
   }
   renderLog(s.log);
 
@@ -301,6 +335,8 @@ function render() {
   let hint = "", controls = "";
   if (s.winner) {
     hint = `Game over: ${s.winner} wins`;
+  } else if (s.spectator) {
+    hint = `Watching: ${s.current} is moving`;
   } else if (!s.my_turn) {
     hint = `Waiting for ${s.current}…`;
   } else if (s.phase === "SETUP") {

@@ -4,11 +4,14 @@ Every prompt LLMAgent would send to the API is parked on a small local HTTP brid
 comes back through it. So the whole LLM harness (prompts, reply validation and retries, fallbacks, table talk,
 notes) is reused unchanged, only the transport differs.
 
-Bridge (127.0.0.1:<port>, default 8765):
+Bridge (127.0.0.1:<port>, default 8765). It explains itself, so a fresh session only needs to be told
+"fetch http://127.0.0.1:8765/ and follow the instructions it returns":
+- GET / (or /instructions): plain-text instructions for taking the seat, then the game's rules.
 - GET /wait?timeout=S[&system=1]: blocks up to S seconds for a pending prompt. Returns JSON
   {"id": n, "messages": [...non-system messages...], "system": "..." (only with system=1), "game_over": bool,
-  "eliminated": bool} or {"id": null, ...} on timeout. "eliminated" means this player is out: no more prompts
-  will come, though the game itself may go on.
+  "eliminated": bool, "instructions": "..."} or {"id": null, ...} on timeout. "eliminated" means this player is
+  out: no more prompts will come, though the game itself may go on. "instructions" always says what to do next;
+  the rules ("system") also come with the first prompt, whatever the query says.
 - POST /reply {"id": n, "content": "<reply text, the JSON object the prompt asks for>"}: answers prompt n.
 cc_play.py (repo root) wraps both for the command line.
 
@@ -55,6 +58,8 @@ class ClaudeCodeAgent(LLMAgent):
         self._pending: Optional[dict] = None  # {"id", "messages"} while the game waits for a reply
         self._reply: Optional[str] = None
         self._next_id = 0
+        self._rules_sent = False  # the first prompt served carries the rules even without ?system=1
+        self.port = port
         self.game_over = False
         agent = self
 
@@ -72,8 +77,15 @@ class ClaudeCodeAgent(LLMAgent):
 
             def do_GET(self):
                 url = urlparse(self.path)
+                if url.path in ("/", "/instructions", "/rules"):
+                    data = agent.instructions(full=True).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    return self.wfile.write(data)
                 if url.path != "/wait":
-                    return self._send({"error": "not found"}, 404)
+                    return self._send({"error": "not found: GET / for instructions"}, 404)
                 q = parse_qs(url.query)
                 timeout = float(q.get("timeout", ["60"])[0])
                 with agent._cond:
@@ -85,9 +97,11 @@ class ClaudeCodeAgent(LLMAgent):
                     if pending is not None:
                         out["id"] = pending["id"]
                         out["messages"] = [m for m in pending["messages"] if m["role"] != "system"]
-                        if q.get("system", ["0"])[0] == "1":
+                        if q.get("system", ["0"])[0] == "1" or not agent._rules_sent:
+                            agent._rules_sent = True
                             out["system"] = next((m["content"] for m in pending["messages"]
                                                   if m["role"] == "system"), "")
+                    out["instructions"] = agent.next_step(out)
                 self._send(out)
 
             def do_POST(self):
@@ -103,7 +117,43 @@ class ClaudeCodeAgent(LLMAgent):
 
         self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
-        print(f"{player.name} (Claude Code) takes prompts at http://127.0.0.1:{port}/wait")
+        print(f"{player.name} (Claude Code): tell a Claude Code session to fetch http://127.0.0.1:{port}/ "
+              f"and follow the instructions it returns")
+
+    def instructions(self, full: bool = True) -> str:
+        """What a session needs to take this seat (GET /), followed by the rules when full."""
+        base = f"http://127.0.0.1:{self.port}"
+        text = (f"You are taking the seat of {self.player.name} in a 4-player Risk game, through a local HTTP bridge "
+                f"at {base}. Use your shell (curl) for every request.\n\n"
+                f"1. Get your next decision: curl -s '{base}/wait?timeout=60'\n"
+                f"   It returns JSON. If \"id\" is null it isn't your decision yet (other players are moving): run "
+                f"the same command again. A wait can block for up to a minute; that is normal.\n"
+                f"   Otherwise \"messages\" hold the board and the decision to make (the first one also brings the "
+                f"rules, as \"system\").\n"
+                f"2. Answer it with the JSON object the prompt asks for, as a string in \"content\":\n"
+                f"   curl -s -X POST {base}/reply -H 'Content-Type: application/json' "
+                f"-d '{{\"id\": <id>, \"content\": \"<your JSON object, quotes escaped>\"}}'\n"
+                f"   (python3 is easiest for the escaping: build the body with json.dumps and POST it with urllib.)\n"
+                f"3. Go back to step 1. Stop when the reply says \"game_over\": true, or \"eliminated\": true (you "
+                f"are out; the game may go on without you).\n\n"
+                f"Play to maximise your score as the rules define it. Every \"/wait\" reply also carries "
+                f"\"instructions\" saying what to do next. Do not open or search any files (source code, data, "
+                f"logs): play only from what the bridge shows you.\n")
+        if full:
+            text += "\n==== RULES ====\n" + self._system_prompt + "\n"
+        return text
+
+    def next_step(self, out: dict) -> str:
+        """The one-line "what now" in every /wait reply."""
+        base = f"http://127.0.0.1:{self.port}"
+        if out["game_over"]:
+            return "The game is over. You can stop."
+        if out["eliminated"]:
+            return "You have been eliminated; no more decisions will come. You can stop."
+        if out["id"] is None:
+            return f"Not your decision yet: GET {base}/wait?timeout=60 again."
+        return (f"Decide, then POST {base}/reply with JSON {{\"id\": {out['id']}, \"content\": \"<the JSON object the "
+                f"prompt asks for, as a string>\"}}, then GET {base}/wait again. Full instructions: GET {base}/")
 
     def _chat(self, messages) -> Tuple[Optional[str], dict]:
         """Park the prompt on the bridge and wait for the reply (replaces the HTTP call to a chat API)."""

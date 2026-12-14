@@ -9,6 +9,7 @@ import random
 
 from riskgamelib.highlevel import GameHighLevel, GamePhase
 from agents import HumanAgent
+from agents.human import hold_page, save_game_log
 from agents.claude_code import ClaudeCodeAgent
 
 AI_PORTS = {"Claude": 8765, "Claudio": 8766, "Claub": 8767}  # one bridge per AI; the human UI is on 8000
@@ -31,4 +32,5 @@ while game.game_phase != GamePhase.GAME_OVER:
 for ai in ais.values():
     ai.close()
 
-input("Game over. Press Enter to quit.")  # keeps the page up so you can see the final board
+save_game_log(game, "human_vs_AIx3")
+hold_page()  # Keeps the page up so you can see the final board

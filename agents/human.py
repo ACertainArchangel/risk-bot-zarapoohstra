@@ -11,6 +11,7 @@ import json
 import queue
 import re
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +23,31 @@ from riskgamelib.render import INK, player_colors
 
 PAGE = Path(__file__).with_name("human_ui.html")
 CARD_DRAW = re.compile(r"(.+) receives a (\w+) card$")
+
+
+def save_game_log(game, name: str = "game") -> str:
+    """Write the whole game log (every placement, roll and move) to runs/games/<timestamp>_<name>.log."""
+    folder = Path(__file__).resolve().parent.parent / "runs" / "games"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{time.strftime('%Y%m%d-%H%M%S')}_{name}.log"
+    path.write_text("\n".join(game.game.game_log) + "\n")
+    print(f"Game log saved to {path}", flush=True)
+    return str(path)
+
+
+def hold_page(prompt: str = "Game over. Press Enter to quit.", seconds: int = 3600):
+    """Keep the process (and so the page's server) up after the game so the final board stays visible: until Enter,
+    or, with no terminal (started in the background), for `seconds` or until Ctrl-C / kill."""
+    try:
+        input(prompt)
+    except EOFError:
+        print(f"\n(no terminal: the page stays up for {seconds // 60} minutes; Ctrl-C or kill to quit)", flush=True)
+        try:
+            time.sleep(seconds)
+        except KeyboardInterrupt:
+            pass
+    except KeyboardInterrupt:
+        pass
 
 
 class HumanAgent(Agent):
@@ -52,11 +78,12 @@ class HumanAgent(Agent):
                     query = parse_qs(url.query)
                     hover = query.get("hover", ["1"])[0] != "0"
                     reveal = query.get("reveal", ["0"])[0] == "1"
+                    all_dms = query.get("dms", ["0"])[0] == "1"
                     try:
                         chat_since = int(query.get("chat_since", ["0"])[0])
                     except ValueError:
                         chat_since = 0
-                    self._send(json.dumps(agent.state(hover=hover, reveal=reveal, chat_since=chat_since)))
+                    self._send(json.dumps(agent.state(hover=hover, reveal=reveal, chat_since=chat_since, all_dms=all_dms)))
                 else:
                     self._send("not found", "text/plain", 404)
 
@@ -80,9 +107,12 @@ class HumanAgent(Agent):
         self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{port}/"
-        print(f"{player.name} plays at {self.url}")
+        print(f"{self._announce()} at {self.url}")
         if open_browser:
             webbrowser.open_new_tab(self.url)
+
+    def _announce(self) -> str:
+        return f"{self.player.name} plays"
 
     def shutdown(self, linger: float = 15.0):
         """Keep the final board up for `linger` seconds, then free the port (for the next game)."""
@@ -158,11 +188,13 @@ class HumanAgent(Agent):
             return False, "No such player"
         return (True, "") if self.send_private(to, text) else (False, "Couldn't send the private message")
 
-    def chat(self, since: int = 0) -> list:
-        """Chat messages the human may see with id > since, with the sender's (and recipient's) map colour."""
+    def chat(self, since: int = 0, all_dms: bool = False) -> list:
+        """Chat messages the human may see with id > since, with the sender's (and recipient's) map colour.
+        all_dms (the page's developer checkbox): every message, other players' private messages included."""
         colors = player_colors(self.game.game)
+        messages = self.game.chat_history(since=since) if all_dms else self.chat_history(since=since)
         return [dict(m, color=colors.get(m["player_id"], INK), to_color=colors.get(m["to"], INK) if m.get("to") else None)
-                for m in self.chat_history(since=since)]
+                for m in messages]
 
     def chat_players(self) -> list:
         """The other players, for the page's recipient picker."""
@@ -170,9 +202,10 @@ class HumanAgent(Agent):
         return [{"id": pl.player_id, "name": pl.name, "color": colors.get(pl.player_id, INK), "eliminated": pl.is_eliminated}
                 for pl in self.game.players if pl.player_id != self.player.player_id]
 
-    def state(self, hover: bool = True, reveal: bool = False, chat_since: int = 0) -> dict:
+    def state(self, hover: bool = True, reveal: bool = False, chat_since: int = 0, all_dms: bool = False) -> dict:
         """Everything the page needs. Called from the server thread, so it only reads the game.
-        reveal adds every player's cards (the page's developer checkbox); chat_since is the last chat id the page has."""
+        reveal adds every player's cards and all_dms every private message (the page's developer checkboxes);
+        chat_since is the last chat id the page has."""
         g, p = self.game, self.player
         html = None
         for _ in range(3):  # the main loop may be halfway through a move on the other thread; just try again
@@ -200,7 +233,42 @@ class HumanAgent(Agent):
             "message": self.message,
             "log": self.log(reveal=reveal),
             "all_cards": [{"name": pl.name, "cards": list(pl.cards)} for pl in g.players] if reveal else None,
-            "chat": self.chat(chat_since),
+            # How many cards everyone else holds (public at the table; which cards stays hidden unless reveal)
+            "card_counts": [{"name": pl.name, "count": len(pl.cards)} for pl in g.players
+                            if pl.player_id != p.player_id and not pl.is_eliminated],
+            "chat": self.chat(chat_since, all_dms),
             "me_id": p.player_id,
             "players": self.chat_players(),
         }
+
+
+class SpectatorAgent(HumanAgent):
+    """A read-only page for watching a game nobody is playing in the browser: the same map and log, plus every
+    player's cards and every chat message (DMs included). It takes no actions and can't chat. Seated on any player
+    only to reach the game; it is not added to the turn loop."""
+
+    def __init__(self, game, port: int = 8000, open_browser: bool = True):
+        super().__init__(game.players[0], port=port, open_browser=open_browser)
+
+    def _announce(self) -> str:
+        return "Watch the game"
+
+    def loop(self):
+        raise RuntimeError("SpectatorAgent doesn't play; don't seat it in the turn loop")
+
+    def my_turn(self) -> bool:
+        return False
+
+    def chat_from_page(self, text, to=None) -> tuple:
+        return False, "Spectators can't chat"
+
+    def chat(self, since: int = 0, all_dms: bool = True) -> list:
+        colors = player_colors(self.game.game)
+        return [dict(m, color=colors.get(m["player_id"], INK), to_color=colors.get(m["to"], INK) if m.get("to") else None)
+                for m in self.game.chat_history(since=since)]  # viewer=None: everything
+
+    def state(self, hover: bool = True, reveal: bool = False, chat_since: int = 0, all_dms: bool = True) -> dict:
+        s = super().state(hover=hover, reveal=True, chat_since=chat_since, all_dms=True)
+        s.update(spectator=True, me="Spectator", me_id=None, cards=[], my_territories=[], armies_to_place=0,
+                 move_in=None, players=[])
+        return s
