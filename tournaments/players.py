@@ -18,7 +18,10 @@ WEIGHTS_DIR = os.path.join(ROOT, "weights")
 # battles / stages / packages / follow_through: extra attack candidates and rules (agents/value_agent.py docstring)
 VALUE_EVAL = {"top_k": 4, "temperature": 0.0, "expectation": "outcomes", "placement_chunks": 3, "battles": False,
               "stages": False, "packages": False, "follow_through": False,
-              "package_abort": 0.8}
+              "package_abort": 0.8, "plans": False, "combos": False}
+# Settings added after players were stored: left out of a player's config while at their default (ValueAgent's own
+# default is the same), so existing players keep matching their stored config
+LATE_SETTINGS = ("plans", "combos")
 
 
 def _params(text: str) -> dict:
@@ -62,6 +65,12 @@ def resolve(spec: str, weights_dir: str = WEIGHTS_DIR) -> dict:
         params.pop("api_key", None)
         name = _canonical(f"llm:{model}", {k: v for k, v in params.items() if k != "base_url"})
         return {"name": name, "kind": "llm", "config": {"model": model, **params}}
+    if spec.startswith("claude-cli:"):
+        # claude-cli:<model>[:params], e.g. claude-cli:claude-sonnet-5-5 (one `claude -p` call per decision)
+        model, _, ptext = spec[len("claude-cli:"):].partition(":")
+        params = _params(ptext)
+        return {"name": _canonical(f"claude-cli:{model}", params), "kind": "claude-cli",
+                "config": {"model": model, **params}}
     if "@" in spec:
         name_kind, _, tag = spec.partition("@")
         tag, _, ptext = tag.partition(":") # mlp-lite@iter210:top_k=8 overrides the evaluation settings
@@ -84,7 +93,8 @@ def resolve(spec: str, weights_dir: str = WEIGHTS_DIR) -> dict:
         if tag not in tags:
             raise ValueError(f"no snapshot {name_kind}@{tag} (have: {', '.join(tags) or 'none'})")
         path = os.path.join(weights_dir, kind, "snapshots", tag)
-        config = {"model_kind": kind, "tag": tag, **VALUE_EVAL, **params, **({"lite": True} if lite else {})}
+        base = {k: v for k, v in VALUE_EVAL.items() if k not in LATE_SETTINGS}
+        config = {"model_kind": kind, "tag": tag, **base, **params, **({"lite": True} if lite else {})}
         return {"name": _canonical(f"{name_kind}@{tag}", params), "kind": "value", "config": config,
                 "weights_path": os.path.relpath(path, ROOT), "weights_sha": weights_sha(path)}
     base, _, rest = spec.partition(":")
@@ -134,7 +144,13 @@ def build(player, kind: str, config: dict, seed: int, round_cap: int, runtime: d
         model = M.load_model(model_kind, os.path.join(ROOT, "weights-lite" if lite else "weights"), tag=tag)
         return ValueAgent(player, model=model, kind=model_kind, chatter=False, rng=np.random.default_rng(seed),
                           lite=lite, **cfg)
+    # run.py --save-logs: LLM seats log every prompt and reply (game seed = seed // 10, seat = seed % 10)
+    log_dir = os.environ.get("RISK_TOURNAMENT_LOG_DIR")
+    llm_log = {"log_path": os.path.join(log_dir, f"{seed // 10}_seat{seed % 10}_llm.jsonl")} if log_dir else {}
+    if kind == "claude-cli":
+        from agents.claude_cli import ClaudeCLIAgent
+        return ClaudeCLIAgent(player, **{"seed": seed, "max_rounds": round_cap, **llm_log, **config})
     if kind == "llm":
         from agents.llm import LLMAgent
-        return LLMAgent(player, **{"seed": seed, "max_rounds": round_cap, **config})
+        return LLMAgent(player, **{"seed": seed, "max_rounds": round_cap, **llm_log, **config})
     raise ValueError(f"unknown player kind {kind!r}")

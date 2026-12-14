@@ -37,6 +37,26 @@ from tournaments.players import resolve
 ROUND_CAP = 200
 
 
+LOG_DIR_ENV = "RISK_TOURNAMENT_LOG_DIR"  # set by --save-logs; read in the workers
+
+
+def _save_game_log(seed, seats, agents, out):
+    """--save-logs: the engine's event log for one game (failed games too), as runs/tournaments/<batch>/<seed>.log."""
+    d = os.environ.get(LOG_DIR_ENV)
+    if not d or not agents:
+        return
+    try:
+        game = next(iter(agents.values())).game.game
+        head = [f"seed {seed}", "ok" if out.get("ok") else f"FAILED: {(out.get('error') or '').splitlines()[0][:300]}"]
+        for i, (pid, kind, config, _) in enumerate(seats):
+            s = out["seats"][i]
+            head.append(f"seat {i}: player {pid} ({kind}) rank {s.get('rank')} reward {s.get('reward')}")
+        with open(os.path.join(d, f"{seed}.log"), "w", encoding="utf-8") as f:
+            f.write("\n".join(head) + "\n\n" + "\n".join(game.game_log) + "\n")
+    except Exception:
+        pass  # a log is a convenience: never let it fail the game
+
+
 def play(args) -> dict:
     """One game in a worker process. seats: list of (player_id, kind, config, runtime)."""
     seed, seats, round_cap, bot_delay = args
@@ -108,7 +128,9 @@ def play(args) -> dict:
                    capped=game.game_phase != GamePhase.GAME_OVER, seconds=round(time.perf_counter() - t0, 1))
     except Exception as e:  # a crashed game is recorded as failed, the run goes on
         out["error"] = f"{e!r}\n{traceback.format_exc()[-2500:]}"
-    finally:  # interactive players: tell the client the game is over and free the port for the next game
+    finally:
+        _save_game_log(seed, seats, agents, out)
+        # interactive players: tell the client the game is over and free the port for the next game
         for agent in agents.values():
             if hasattr(agent, "shutdown"):
                 try:
@@ -142,6 +164,9 @@ def main():
     ap.add_argument("--bot-delay", type=float, default=0.75,
                     help="seconds per random/heuristic action in games with a human (pacing only)")
     ap.add_argument("--db", default=db.DEFAULT_DB)
+    ap.add_argument("--save-logs", action="store_true",
+                    help="write each game's event log to runs/tournaments/<batch>/<seed>.log, and for LLM seats (llm, "
+                         "claude-cli) every prompt and reply to <seed>_seat<i>_llm.jsonl")
     a = ap.parse_args()
 
     con = db.connect(a.db)
@@ -162,6 +187,9 @@ def main():
             sys.exit("an interactive player can only take one seat in a game")
     rotation = 0
     batch = a.batch or time.strftime("batch-%Y%m%d-%H%M%S")
+    if a.save_logs:
+        os.environ[LOG_DIR_ENV] = os.path.join(ROOT, "runs", "tournaments", batch)
+        os.makedirs(os.environ[LOG_DIR_ENV], exist_ok=True)
     db.add_batch(con, batch, " ".join(shlex.quote(x) for x in sys.argv), code_version())
     base_seed = a.seed if a.seed is not None else int(time.time())
     rng = random.Random(base_seed)
