@@ -1,0 +1,3 @@
+Is there a permuation invariant skill ranking that works for 4 player games and non-transitive skill? 
+Like openskill x mELO but the order of games doesn't matter ever ever ever.
+If not I should publish one.
