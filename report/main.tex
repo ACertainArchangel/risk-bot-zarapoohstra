@@ -216,6 +216,9 @@ our final agents use iteration 267.}
 
 % ---------------------------------------------------------------- results
 \section{Results}
+
+We call our final agent, the iteration-267 MLP with the full harness, Zarapoohstra.
+
 \new{Table~\ref{tab:kinds} shows the four model kinds after the same training, with and without the decision harness.
 Without it, only the linear model wins a meaningful share of games. With it every kind improves by a wide margin (one-sided
 Fisher $p < 10^{-10}$ for each kind).}
@@ -393,6 +396,8 @@ assistance (Claude).} Seventeen out of my 93 commits (see \hyperref[app:commits]
   \bibitem{rgd} SMG Studio, \emph{Risk: Global Domination}, computer game. [Online]. Available: \url{https://www.smgstudio.com/risk}
 \bibitem{milne} A. A. Milne, \emph{Winnie-the-Pooh}. London, U.K.: Methuen, 1926. Project Gutenberg edition.
 \bibitem{nietzsche} F. Nietzsche, \emph{Thus Spoke Zarathustra}, T. Common, Trans. Project Gutenberg edition.
+\bibitem{xkcd} R. Munroe, ``Further Research is Needed,'' \emph{xkcd}, no.~2268, Feb.~14, 2020. [Online]. Available:
+  \url{https://xkcd.com/2268/}
 \end{thebibliography}
 
 % ---------------------------------------------------------------- appendix
@@ -441,13 +446,18 @@ other bots need not sit in silence, the heuristic and value agents can chat too:
 post one sentence to the table, and they answer private messages with one. The sentences come from a word-level trigram
 model, $P(w_3 \mid w_1, w_2)$, estimated from two public-domain books, A.~A.~Milne's \textit{Winnie-the-Pooh}~\cite{milne}
 and Friedrich Nietzsche's \textit{Thus Spoke Zarathustra}~\cite{nietzsche}, with each book's counts scaled by one over its
-length so that the short book carries as much weight as the long one. Sentences cross from one book to the other wherever
-the two share a pair of words. The chat has no effect on play. A few samples:
+length so that the short book carries as much weight as the long one. This blend gives the trigram model, and our final agent, the name Zarapoohstra. Sentences cross from one book to the other wherever
+the two share a pair of words. The chat has no effect on play. Five samples, hand-picked as the most coherently funny of 100 (random seed 2268), with
+egregious selection bias:
 \begin{quote}\itshape
-This earthly is it that created good and evil which would be delighted to come: This is my innocence!\\[4pt]
-Said Christopher Robin, How it, somewhere else, when his vices run away with Roo.\\[4pt]
-Creating that is what they say, old broken tables around me!
+Pooh felt that he was ready with it, or I shall descend.\\[4pt]
+And should a great pleasure, or the nose, or decrepit creatures, of not having front doors big enough.\\[4pt]
+It was rather beneath him to talk very hard to Kanga so as I was saying when I saw a Heffalump, a Heff a Heffalump.\\[4pt]
+Thus spoke Zarathustra, just to hang the towels on them, with Roo.\\[4pt]
+I see what I mean, there was a crackling noise in the wrong sort.
 \end{quote}
+
+Tournaments happened with chat off so as to not add another dimension to any of our problems. This feature remains for fun when games are spectated or participated in. It is also the namesake feature of the entire project because it is objectively its best feature. No further research is needed on that last claim~\cite{xkcd}.
 
 \new{\section*{Appendix C: Commit History}\label{app:commits}
 \addcontentsline{toc}{section}{Appendix C: Commit History}
