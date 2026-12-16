@@ -2,8 +2,20 @@ riskgamelib is a stripped down python module that runs on a modified version of 
 
 ## Install
 
+Requires Python 3.11+ and numpy (installed automatically).
+
+From GitHub:
+
 ```bash
-pip install -e riskgamelib
+pip install git+https://github.com/ACertainArchangel/riskgamelib.git
+```
+
+From a clone, for development:
+
+```bash
+git clone https://github.com/ACertainArchangel/riskgamelib.git
+cd riskgamelib
+pip install -e .
 ```
 
 ## Examples
@@ -75,7 +87,12 @@ pp(players[0].get_game_features())
 print(game.current_player.name)
 
 map_path = Path("saved_map_renders/example_map_render.html").resolve()
+map_path.parent.mkdir(parents=True, exist_ok=True)
 game.render_html(path=map_path, show_last_move=True, hover=True, map_only=False) # Map only defaults to false anyway
 webbrowser.open_new_tab(map_path.as_uri())
 
 ```
+
+## License
+
+MIT; see [LICENSE](LICENSE). riskgamelib is adapted from [AndreasThinks/ai-at-risk](https://github.com/AndreasThinks/ai-at-risk) (MIT, Copyright (c) 2025 Andreas Varotsis).

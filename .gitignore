@@ -19,3 +19,6 @@ tournaments/*.sqlite-shm
 # in the report get force-added (git add -f weights-lite/<kind>/snapshots/iterNNN) or attached to a release.
 weights/
 weights-lite/
+
+# macOS Finder metadata
+.DS_Store
